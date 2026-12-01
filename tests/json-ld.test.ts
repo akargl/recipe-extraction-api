@@ -1,0 +1,164 @@
+import { describe, expect, it } from "vitest";
+import { extractHtmlText } from "../src/extractors/html-text.js";
+import { extractRecipeJsonLd } from "../src/extractors/json-ld.js";
+import { extractRecipeMicrodata } from "../src/extractors/microdata.js";
+
+describe("extractRecipeJsonLd", () => {
+  it("extracts a top-level Recipe JSON-LD untouched while normalizing @context", () => {
+    const html = `
+      <html><head>
+        <script type="application/ld+json">
+          {
+            "@context": "http://schema.org/",
+            "@type": "Recipe",
+            "name": "Simple Pancakes",
+            "recipeYield": "4 servings",
+            "recipeIngredient": ["200 g flour", "300 ml milk", "2 eggs"],
+            "recipeInstructions": [
+              { "@type": "HowToStep", "text": "Whisk everything together." },
+              { "@type": "HowToStep", "text": "Cook in a buttered pan." }
+            ]
+          }
+        </script>
+      </head><body></body></html>
+    `;
+
+    const recipe = extractRecipeJsonLd(html, "https://example.com/pancakes");
+    expect(recipe).toBeDefined();
+    expect(recipe?.["@context"]).toBe("https://schema.org");
+    expect(recipe?.["@type"]).toBe("Recipe");
+    expect(recipe?.name).toBe("Simple Pancakes");
+    expect(recipe?.url).toBe("https://example.com/pancakes");
+    expect(recipe?.recipeIngredient).toEqual(["200 g flour", "300 ml milk", "2 eggs"]);
+  });
+
+  it("extracts a Recipe nested inside @graph and resolves @id references", () => {
+    const html = `
+      <html><head>
+        <script type="application/ld+json">
+          {
+            "@context": "https://schema.org",
+            "@graph": [
+              { "@type": "Person", "@id": "https://example.com/#author", "name": "Chef Ada" },
+              {
+                "@type": ["Recipe", "CreativeWork"],
+                "name": "Garlic Pasta",
+                "author": { "@id": "https://example.com/#author" },
+                "recipeIngredient": ["200g spaghetti", "3 cloves garlic"],
+                "recipeInstructions": "Boil pasta and toss with sautéed garlic."
+              }
+            ]
+          }
+        </script>
+      </head></html>
+    `;
+
+    const recipe = extractRecipeJsonLd(html);
+    expect(recipe).toBeDefined();
+    expect(recipe?.["@context"]).toBe("https://schema.org");
+    expect(recipe?.["@type"]).toBe("Recipe");
+    expect(recipe?.author).toEqual({
+      "@type": "Person",
+      "@id": "https://example.com/#author",
+      name: "Chef Ada",
+    });
+  });
+
+  it("skips malformed JSON-LD blocks and extracts later valid ones", () => {
+    const html = `
+      <html><head>
+        <script type="application/ld+json">{ invalid json </script>
+        <script type="application/ld+json">
+          {
+            "@context": "https://schema.org",
+            "@type": "Recipe",
+            "name": "Tomato Soup",
+            "recipeIngredient": ["500g tomatoes"],
+            "recipeInstructions": [{ "@type": "HowToStep", "text": "Simmer and blend." }]
+          }
+        </script>
+      </head></html>
+    `;
+
+    const recipe = extractRecipeJsonLd(html);
+    expect(recipe?.name).toBe("Tomato Soup");
+  });
+
+  it("returns undefined when no Recipe schema exists", () => {
+    const html = `
+      <html><head>
+        <script type="application/ld+json">
+          { "@context": "https://schema.org", "@type": "Article", "headline": "Hello" }
+        </script>
+      </head></html>
+    `;
+    expect(extractRecipeJsonLd(html)).toBeUndefined();
+  });
+});
+
+describe("extractRecipeMicrodata", () => {
+  it("extracts schema.org/Recipe from HTML Microdata", () => {
+    const html = `
+      <article itemscope itemtype="https://schema.org/Recipe">
+        <h1 itemprop="name">Quick Salad</h1>
+        <time itemprop="prepTime" datetime="PT10M">10 min</time>
+        <ul>
+          <li itemprop="recipeIngredient">1 cucumber</li>
+          <li itemprop="recipeIngredient">2 tomatoes</li>
+        </ul>
+        <p itemprop="recipeInstructions">Chop vegetables and toss with olive oil.</p>
+      </article>
+    `;
+
+    const recipe = extractRecipeMicrodata(html, "https://example.com/salad");
+    expect(recipe).toEqual({
+      "@context": "https://schema.org",
+      "@type": "Recipe",
+      name: "Quick Salad",
+      url: "https://example.com/salad",
+      prepTime: "PT10M",
+      recipeIngredient: ["1 cucumber", "2 tomatoes"],
+      recipeInstructions: [
+        { "@type": "HowToStep", text: "Chop vegetables and toss with olive oil." },
+      ],
+    });
+  });
+});
+
+describe("extractHtmlText", () => {
+  it("strips navigation/scripts and preserves structured main content", () => {
+    const html = `
+      <html>
+        <head>
+          <title>Blog | Lentil Curry</title>
+          <meta property="og:title" content="Red Lentil Curry" />
+          <meta property="og:image" content="https://example.com/curry.jpg" />
+          <script>window.ads = true;</script>
+        </head>
+        <body>
+          <nav>Home | About | Contact</nav>
+          <main>
+            <h1>Red Lentil Curry</h1>
+            <p>A comforting weeknight dinner that comes together quickly with pantry staples and warm spices for everyone.</p>
+            <h2>Ingredients</h2>
+            <ul>
+              <li>200g red lentils</li>
+              <li>400ml coconut milk</li>
+            </ul>
+            <h2>Instructions</h2>
+            <p>Rinse the lentils and simmer with coconut milk and curry powder for 20 minutes until tender and creamy.</p>
+          </main>
+          <footer>Copyright 2026</footer>
+        </body>
+      </html>
+    `;
+
+    const doc = extractHtmlText(html, "https://example.com/curry");
+    expect(doc.metadata.title).toBe("Red Lentil Curry");
+    expect(doc.metadata.image).toBe("https://example.com/curry.jpg");
+    expect(doc.text).toContain("- 200g red lentils");
+    expect(doc.text).toContain("- 400ml coconut milk");
+    expect(doc.text).not.toContain("window.ads");
+    expect(doc.text).not.toContain("Copyright 2026");
+  });
+});
