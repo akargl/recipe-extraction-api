@@ -1,5 +1,9 @@
 dist/
 models/
+data/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
 
 ### VisualStudioCode template
 .vscode/*

@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { assertPublicUrl, classifyUrl, isPrivateIp, parseHttpUrl } from "../src/utils/url.js";
+import {
+  assertPublicUrl,
+  classifyUrl,
+  isPrivateIp,
+  normalizeUrlForCache,
+  parseHttpUrl,
+} from "../src/utils/url.js";
 
 describe("URL utilities", () => {
   it("classifies YouTube, Instagram, and regular websites", () => {
@@ -32,5 +38,43 @@ describe("URL utilities", () => {
     await expect(assertPublicUrl(parseHttpUrl("http://localhost:11434"))).rejects.toThrow();
     await expect(assertPublicUrl(parseHttpUrl("http://127.0.0.1:3000"))).rejects.toThrow();
     await expect(assertPublicUrl(parseHttpUrl("http://169.254.169.254/latest"))).rejects.toThrow();
+  });
+
+  it("normalizes YouTube, Instagram, and web URLs consistently for cache keys", () => {
+    const ytCanonical = "https://www.youtube.com/watch?v=bG8KpOvN5V8";
+    expect(normalizeUrlForCache(parseHttpUrl("https://www.youtube.com/watch?v=bG8KpOvN5V8&t=30s&si=abc"))).toBe(
+      ytCanonical,
+    );
+    expect(normalizeUrlForCache(parseHttpUrl("https://youtu.be/bG8KpOvN5V8?si=xyz"))).toBe(ytCanonical);
+    expect(normalizeUrlForCache(parseHttpUrl("https://m.youtube.com/watch?v=bG8KpOvN5V8"))).toBe(ytCanonical);
+    expect(normalizeUrlForCache(parseHttpUrl("https://www.youtube.com/shorts/bG8KpOvN5V8?feature=share"))).toBe(
+      ytCanonical,
+    );
+
+    const igReelCanonical = "https://www.instagram.com/reel/Df_ztIyOL-Y/";
+    expect(
+      normalizeUrlForCache(
+        parseHttpUrl("https://instagram.com/reels/Df_ztIyOL-Y?igsh=abc123&utm_source=ig_web_copy_link"),
+      ),
+    ).toBe(igReelCanonical);
+    expect(
+      normalizeUrlForCache(parseHttpUrl("https://www.instagram.com/chefaccount/reel/Df_ztIyOL-Y/")),
+    ).toBe(igReelCanonical);
+    expect(
+      normalizeUrlForCache(parseHttpUrl("https://www.instagram.com/p/Df_ztIyOL-Y?igsh=xyz")),
+    ).toBe("https://www.instagram.com/p/Df_ztIyOL-Y/");
+
+    expect(
+      normalizeUrlForCache(
+        parseHttpUrl(
+          "HTTPS://WWW.Example.COM/recipes/cake/?utm_source=ig&fbclid=123&b=2&a=1#recipe-card",
+        ),
+      ),
+    ).toBe("https://www.example.com/recipes/cake?a=1&b=2");
+
+    expect(normalizeUrlForCache(parseHttpUrl("https://example.com/"))).toBe("https://example.com/");
+    expect(normalizeUrlForCache(parseHttpUrl("https://example.com/recipe?id=1"))).not.toBe(
+      normalizeUrlForCache(parseHttpUrl("https://example.com/recipe?id=2")),
+    );
   });
 });

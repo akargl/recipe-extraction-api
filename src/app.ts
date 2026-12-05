@@ -1,9 +1,11 @@
 import { Hono, type Context } from "hono";
 import { logger } from "hono/logger";
 import { z } from "zod";
+import { SqliteRecipeCache } from "./cache/sqlite-recipe-cache.js";
+import type { RecipeCache } from "./cache/types.js";
 import type { AppConfig } from "./config.js";
 import { AppError } from "./errors.js";
-import { RecipeExtractionService } from "./extractors/service.js";
+import { type ExtractUrlOptions, RecipeExtractionService } from "./extractors/service.js";
 import type { ExtractionResult } from "./extractors/types.js";
 import { VideoRecipeExtractor } from "./extractors/video.js";
 import { WebpageRecipeExtractor } from "./extractors/webpage.js";
@@ -20,8 +22,11 @@ const extractUrlBodySchema = z
       .trim()
       .regex(/^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})?$|^auto$/, "Invalid language code.")
       .optional(),
+    skipCache: z.boolean().optional(),
   })
   .strict();
+
+type ExtractUrlBody = z.infer<typeof extractUrlBodySchema>;
 
 const extractTextBodySchema = z
   .object({
@@ -39,8 +44,13 @@ export interface AppDependencies {
     llmProvider: string;
     llmModel: string;
     transcriptionProvider: string;
+    cache?: {
+      enabled: boolean;
+      backend: string;
+    };
   };
   enableLogger?: boolean;
+  close?: () => void | Promise<void>;
 }
 
 export function createDependenciesFromConfig(config: AppConfig): AppDependencies {
@@ -57,9 +67,17 @@ export function createDependenciesFromConfig(config: AppConfig): AppDependencies
       : {}),
   });
 
+  let cache: RecipeCache | undefined;
+  if (config.cache.enabled) {
+    cache = new SqliteRecipeCache({
+      dbPath: config.cache.dbPath,
+      ttlMs: config.cache.ttlMs,
+    });
+  }
+
   const webpageExtractor = new WebpageRecipeExtractor(llmExtractor, config.http);
   const videoExtractor = new VideoRecipeExtractor(downloader, transcriber, llmExtractor);
-  const service = new RecipeExtractionService(webpageExtractor, videoExtractor, llmExtractor);
+  const service = new RecipeExtractionService(webpageExtractor, videoExtractor, llmExtractor, cache);
 
   return {
     service,
@@ -67,8 +85,13 @@ export function createDependenciesFromConfig(config: AppConfig): AppDependencies
       llmProvider: llm.providerName,
       llmModel: llm.modelId,
       transcriptionProvider: transcriber.name,
+      cache: {
+        enabled: cache !== undefined,
+        backend: cache?.backend ?? "none",
+      },
     },
     enableLogger: true,
+    close: () => cache?.close(),
   };
 }
 
@@ -100,6 +123,32 @@ async function parseJsonBody<T extends z.ZodTypeAny>(
   return parsed.data;
 }
 
+function shouldBypassCacheFromHeader(cacheControl: string | undefined): boolean {
+  if (!cacheControl) return false;
+  const directives = cacheControl
+    .toLowerCase()
+    .split(",")
+    .map((part) => part.trim());
+  return directives.includes("no-cache") || directives.includes("no-store");
+}
+
+function buildExtractUrlOptions(
+  c: Context,
+  body: ExtractUrlBody,
+): ExtractUrlOptions | undefined {
+  const skipCache =
+    body.skipCache ?? shouldBypassCacheFromHeader(c.req.header("cache-control"));
+
+  if (body.language === undefined && !skipCache) {
+    return undefined;
+  }
+
+  return {
+    ...(body.language !== undefined ? { language: body.language } : {}),
+    ...(skipCache ? { skipCache: true } : {}),
+  };
+}
+
 function recipeResponse(c: Context, result: ExtractionResult): Response {
   const headers: Record<string, string> = {
     "Content-Type": "application/ld+json; charset=utf-8",
@@ -107,6 +156,9 @@ function recipeResponse(c: Context, result: ExtractionResult): Response {
   };
   if (result.sourceUrl !== undefined) {
     headers["X-Source-Url"] = result.sourceUrl;
+  }
+  if (result.cacheStatus !== undefined) {
+    headers["X-Cache"] = result.cacheStatus.toUpperCase();
   }
 
   return c.body(JSON.stringify(result.recipe), 200, headers);
@@ -129,15 +181,14 @@ export function createApp(deps: AppDependencies): Hono {
       transcription: {
         provider: deps.healthInfo.transcriptionProvider,
       },
+      ...(deps.healthInfo.cache !== undefined ? { cache: deps.healthInfo.cache } : {}),
     });
   });
 
   app.post("/extract/url", async (c) => {
     const body = await parseJsonBody(c, extractUrlBodySchema);
-    const result = await deps.service.extractFromUrl(
-      body.url,
-      body.language !== undefined ? { language: body.language } : undefined,
-    );
+    const options = buildExtractUrlOptions(c, body);
+    const result = await deps.service.extractFromUrl(body.url, options);
     return recipeResponse(c, result);
   });
 

@@ -21,6 +21,96 @@ const INSTAGRAM_HOSTS = new Set([
   "www.instagr.am",
 ]);
 
+const TRACKING_QUERY_PARAMS = new Set([
+  "fbclid",
+  "gclid",
+  "dclid",
+  "gbraid",
+  "wbraid",
+  "msclkid",
+  "mc_cid",
+  "mc_eid",
+  "igsh",
+  "igshid",
+  "si",
+  "ref_src",
+  "ref_url",
+  "spm",
+  "_ga",
+  "_gl",
+]);
+
+function extractYouTubeVideoId(url: URL): string | undefined {
+  const host = url.hostname.toLowerCase();
+  if (host === "youtu.be" || host === "www.youtu.be") {
+    const match = /^\/([^/]+)/.exec(url.pathname);
+    return match?.[1]?.trim() || undefined;
+  }
+
+  if (url.pathname === "/watch" || url.pathname === "/watch/") {
+    const videoId = url.searchParams.get("v")?.trim();
+    return videoId || undefined;
+  }
+
+  const pathMatch = /^\/(?:shorts|embed|live|v)\/([^/]+)/.exec(url.pathname);
+  return pathMatch?.[1]?.trim() || undefined;
+}
+
+/**
+ * Produces a canonical URL string suitable for persistent cache keys.
+ * Strips fragments and tracking parameters, sorts remaining query parameters,
+ * and normalizes common YouTube and Instagram URL variants.
+ */
+export function normalizeUrlForCache(url: URL): string {
+  const kind = classifyUrl(url);
+
+  if (kind === "youtube") {
+    const videoId = extractYouTubeVideoId(url);
+    if (videoId) {
+      const canonical = new URL("https://www.youtube.com/watch");
+      canonical.searchParams.set("v", videoId);
+      return canonical.href;
+    }
+  }
+
+  if (kind === "instagram") {
+    const match = /^\/(?:[^/]+\/)?(p|reel|reels|tv)\/([^/]+)\/?$/i.exec(url.pathname);
+    if (match?.[1] && match[2]) {
+      const rawKind = match[1].toLowerCase();
+      const normalizedKind = rawKind === "reels" ? "reel" : rawKind;
+      return `https://www.instagram.com/${normalizedKind}/${match[2]}/`;
+    }
+  }
+
+  const normalized = new URL(url.href);
+  normalized.hash = "";
+
+  const keptParams: Array<[string, string]> = [];
+  for (const [key, value] of normalized.searchParams.entries()) {
+    const lowerKey = key.toLowerCase();
+    if (lowerKey.startsWith("utm_") || TRACKING_QUERY_PARAMS.has(lowerKey)) {
+      continue;
+    }
+    keptParams.push([key, value]);
+  }
+
+  keptParams.sort((a, b) => {
+    const keyCmp = a[0].localeCompare(b[0]);
+    return keyCmp !== 0 ? keyCmp : a[1].localeCompare(b[1]);
+  });
+
+  normalized.search = "";
+  for (const [key, value] of keptParams) {
+    normalized.searchParams.append(key, value);
+  }
+
+  if (normalized.pathname.length > 1) {
+    normalized.pathname = normalized.pathname.replace(/\/+$/, "") || "/";
+  }
+
+  return normalized.href;
+}
+
 export function parseHttpUrl(raw: string): URL {
   let parsed: URL;
   try {

@@ -49,6 +49,10 @@ const envSchema = z.object({
 
   FETCH_TIMEOUT_MS: z.coerce.number().int().positive().default(20_000),
   FETCH_MAX_BYTES: z.coerce.number().int().positive().default(5 * 1024 * 1024),
+
+  CACHE_ENABLED: booleanStringSchema.default("true"),
+  CACHE_DB_PATH: z.string().min(1).default("./data/recipe-cache.sqlite"),
+  CACHE_TTL_MS: z.coerce.number().int().min(0).default(0),
 });
 
 export interface AppConfig {
@@ -103,6 +107,11 @@ export interface AppConfig {
   http: {
     timeoutMs: number;
     maxBytes: number;
+  };
+  cache: {
+    enabled: boolean;
+    dbPath: string;
+    ttlMs: number;
   };
 }
 
@@ -193,6 +202,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     http: {
       timeoutMs: data.FETCH_TIMEOUT_MS,
       maxBytes: data.FETCH_MAX_BYTES,
+    },
+    cache: {
+      enabled: data.CACHE_ENABLED,
+      dbPath: data.CACHE_DB_PATH === ":memory:" ? ":memory:" : resolve(data.CACHE_DB_PATH),
+      ttlMs: data.CACHE_TTL_MS,
     },
   };
 

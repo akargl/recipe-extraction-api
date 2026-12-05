@@ -50,11 +50,13 @@ Extract a recipe from a website, Instagram post/reel, or YouTube video:
 { "url": "https://www.veganevibes.de/der-perfekte-vegane-gugelhupf/" }
 ```
 
-Optional `language` hint for subtitle/audio transcription (defaults to auto-detect):
+Optional `language` hint for subtitle/audio transcription (defaults to auto-detect) and `skipCache` flag to bypass the persistent SQLite cache and force fresh processing:
 
 ```json
-{ "url": "https://www.instagram.com/p/Df_ztIyOL-Y/", "language": "en" }
+{ "url": "https://www.instagram.com/p/Df_ztIyOL-Y/", "language": "en", "skipCache": true }
 ```
+
+Sending a `Cache-Control: no-cache` request header also bypasses the cache when `skipCache` is omitted. Successful fresh extractions update the cached entry for the URL.
 
 ### `POST /extract/text`
 Extract a recipe from provided plain text:
@@ -66,10 +68,11 @@ Extract a recipe from provided plain text:
 Response for both endpoints:
 - `200 OK` with `Content-Type: application/ld+json; charset=utf-8` containing the `https://schema.org/Recipe` JSON-LD object.
 - Response header `X-Extraction-Method` indicates how it was extracted (`json-ld`, `microdata`, `webpage-llm`, `text-llm`, `video-description-llm`, `video-subtitles-llm`, `video-audio-llm`).
-- `POST /extract/url` also includes `X-Source-Url`.
+- `POST /extract/url` also includes `X-Source-Url` and `X-Cache` (`HIT`, `MISS`, or `BYPASS` when caching is enabled).
 
 ## Configuration
 
 See [`.env.example`](./.env.example). LLM provider handling uses the [Vercel AI SDK](https://ai-sdk.dev/) (`ai-sdk-ollama`, `@ai-sdk/openai-compatible`, `@ai-sdk/anthropic`) and supports switching:
 - `LLM_PROVIDER`: `ollama` (default, e.g. `qwen3.5:latest` or `gemma4:latest`), `openai` (any OpenAI-compatible endpoint: OpenAI, OpenRouter, Groq, Gemini, etc.), or `anthropic`.
 - `TRANSCRIPTION_PROVIDER`: `whisper-cli` (local `whisper.cpp`, default) or `openai` (OpenAI Whisper, Groq Whisper, or local `whisper-server`).
+- `CACHE_ENABLED`, `CACHE_DB_PATH`, `CACHE_TTL_MS`: persistent SQLite URL → recipe cache (`./data/recipe-cache.sqlite` by default, no expiration unless `CACHE_TTL_MS > 0`).
