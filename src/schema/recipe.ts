@@ -69,10 +69,11 @@ export interface RecipeSourceMetadata {
   title?: string;
 }
 
-const nonEmptyString = z
-  .string()
-  .transform((s) => s.trim())
-  .pipe(z.string().min(1));
+const nonEmptyString = z.string().trim().min(1);
+
+const trimmedNonEmptyStringArray = z
+  .array(z.string())
+  .transform((arr) => arr.map((s) => s.trim()).filter((s) => s.length > 0));
 
 const optionalTrimmedString = z
   .string()
@@ -95,9 +96,92 @@ const optionalDurationString = optionalTrimmedString.transform((v) => {
   return undefined;
 });
 
+/**
+ * Strict JSON-Schema-compatible Zod schema sent to LLM providers via Vercel AI SDK `Output.object()`.
+ * Uses `.nullable()` (without `.optional()` or `.transform()`) so providers enforcing OpenAI strict
+ * structured outputs accept it cleanly.
+ */
+export const llmRecipeOutputSchema = z.object({
+  hasRecipe: z
+    .boolean()
+    .describe(
+      "True if the source actually contains a cooking/baking/drink recipe (ingredients and/or preparation steps). False if it is promotional copy, a bio, hashtags, unrelated text, or only a teaser without actual recipe content.",
+    ),
+  isComplete: z
+    .boolean()
+    .describe(
+      "True if the source contains both ingredients and preparation steps. False if either ingredients or preparation steps are missing (for example, a description that lists ingredients but tells viewers to watch the video for steps).",
+    ),
+  reason: z
+    .string()
+    .nullable()
+    .describe("Brief explanation when hasRecipe is false or isComplete is false."),
+  recipe: z
+    .object({
+      name: z
+        .string()
+        .describe(
+          "Recipe title from the source. If no title is provided, generate a concise, accurate title in the same language as the source.",
+        ),
+      description: z.string().nullable(),
+      prepTime: z
+        .string()
+        .nullable()
+        .describe("ISO 8601 duration (e.g. PT15M) if stated, otherwise null."),
+      cookTime: z
+        .string()
+        .nullable()
+        .describe("ISO 8601 duration (e.g. PT45M) if stated, otherwise null."),
+      totalTime: z
+        .string()
+        .nullable()
+        .describe("ISO 8601 duration (e.g. PT1H) if stated, otherwise null."),
+      recipeYield: z
+        .string()
+        .nullable()
+        .describe("Servings or yield exactly as stated (e.g. '4 servings', '16 cm Springform')."),
+      recipeCategory: z.string().nullable(),
+      recipeCuisine: z.string().nullable(),
+      keywords: z.array(z.string()).nullable(),
+      author: z.string().nullable(),
+      recipeIngredient: z
+        .array(z.string())
+        .describe(
+          "Every ingredient with its exact quantity, unit, preparation note, and wording as provided in the source. Do not convert units, scale, omit, or invent quantities.",
+        ),
+      instructionSections: z
+        .array(
+          z.object({
+            sectionName: z.string().nullable(),
+            steps: z
+              .array(z.string())
+              .describe(
+                "Sequential preparation steps preserving the exact instructions, temperatures, and timings from the source.",
+              ),
+          }),
+        )
+        .describe(
+          "Ordered instruction sections. Use sectionName when the recipe has named sub-parts (e.g. 'For the crust', 'Sauce'); otherwise use a single section with sectionName null.",
+        ),
+      nutrition: z
+        .object({
+          calories: z.string().nullable(),
+          carbohydrateContent: z.string().nullable(),
+          fatContent: z.string().nullable(),
+          fiberContent: z.string().nullable(),
+          proteinContent: z.string().nullable(),
+          sodiumContent: z.string().nullable(),
+          sugarContent: z.string().nullable(),
+          servingSize: z.string().nullable(),
+        })
+        .nullable(),
+    })
+    .nullable(),
+});
+
 export const extractedInstructionSectionSchema = z.object({
   sectionName: optionalTrimmedString,
-  steps: z.array(nonEmptyString).default([]),
+  steps: trimmedNonEmptyStringArray.default([]),
 });
 
 export const extractedRecipePayloadSchema = z.object({
@@ -110,12 +194,16 @@ export const extractedRecipePayloadSchema = z.object({
   recipeCategory: optionalTrimmedString,
   recipeCuisine: optionalTrimmedString,
   keywords: z
-    .array(nonEmptyString)
+    .array(z.string())
     .nullable()
     .optional()
-    .transform((arr) => (arr && arr.length > 0 ? arr : undefined)),
+    .transform((arr) => {
+      if (!arr) return undefined;
+      const cleaned = arr.map((s) => s.trim()).filter((s) => s.length > 0);
+      return cleaned.length > 0 ? cleaned : undefined;
+    }),
   author: optionalTrimmedString,
-  recipeIngredient: z.array(nonEmptyString).default([]),
+  recipeIngredient: trimmedNonEmptyStringArray.default([]),
   instructionSections: z.array(extractedInstructionSectionSchema).default([]),
   nutrition: z
     .object({

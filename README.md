@@ -70,6 +70,6 @@ Response for both endpoints:
 
 ## Configuration
 
-See [`.env.example`](./.env.example). Supports switching:
+See [`.env.example`](./.env.example). LLM provider handling uses the [Vercel AI SDK](https://ai-sdk.dev/) (`ai-sdk-ollama`, `@ai-sdk/openai-compatible`, `@ai-sdk/anthropic`) and supports switching:
 - `LLM_PROVIDER`: `ollama` (default, e.g. `qwen3.5:latest` or `gemma4:latest`), `openai` (any OpenAI-compatible endpoint: OpenAI, OpenRouter, Groq, Gemini, etc.), or `anthropic`.
 - `TRANSCRIPTION_PROVIDER`: `whisper-cli` (local `whisper.cpp`, default) or `openai` (OpenAI Whisper, Groq Whisper, or local `whisper-server`).

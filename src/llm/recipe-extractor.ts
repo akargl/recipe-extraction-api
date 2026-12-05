@@ -1,11 +1,19 @@
+import {
+  APICallError,
+  generateText,
+  NoObjectGeneratedError,
+  Output,
+  zodSchema,
+  type LanguageModel,
+} from "ai";
 import { AppError } from "../errors.js";
 import {
   buildSchemaOrgRecipe,
   llmRecipeExtractionResultSchema,
+  llmRecipeOutputSchema,
   type RecipeSourceMetadata,
   type SchemaOrgRecipe,
 } from "../schema/recipe.js";
-import type { LlmProvider } from "./types.js";
 
 export type ExtractionInputKind =
   | "plain-text"
@@ -26,104 +34,11 @@ export interface LlmRecipeAssessment {
   recipe?: SchemaOrgRecipe;
 }
 
-const MAX_INPUT_CHARS = 48_000;
+export interface LlmRecipeExtractorOptions {
+  timeoutMs?: number;
+}
 
-const EXTRACTION_JSON_SCHEMA: Record<string, unknown> = {
-  type: "object",
-  additionalProperties: false,
-  required: ["hasRecipe", "isComplete"],
-  properties: {
-    hasRecipe: {
-      type: "boolean",
-      description:
-        "True if the source actually contains a cooking/baking/drink recipe (ingredients and/or preparation steps). False if it is promotional copy, a bio, hashtags, unrelated text, or only a teaser without actual recipe content.",
-    },
-    isComplete: {
-      type: "boolean",
-      description:
-        "True if the source contains both ingredients and preparation steps. False if either ingredients or preparation steps are missing (for example, a description that lists ingredients but tells viewers to watch the video for steps).",
-    },
-    reason: {
-      type: ["string", "null"],
-      description: "Brief explanation when hasRecipe is false or isComplete is false.",
-    },
-    recipe: {
-      type: ["object", "null"],
-      additionalProperties: false,
-      required: ["name", "recipeIngredient", "instructionSections"],
-      properties: {
-        name: {
-          type: "string",
-          description:
-            "Recipe title from the source. If no title is provided, generate a concise, accurate title in the same language as the source.",
-        },
-        description: { type: ["string", "null"] },
-        prepTime: {
-          type: ["string", "null"],
-          description: "ISO 8601 duration (e.g. PT15M) if stated, otherwise null.",
-        },
-        cookTime: {
-          type: ["string", "null"],
-          description: "ISO 8601 duration (e.g. PT45M) if stated, otherwise null.",
-        },
-        totalTime: {
-          type: ["string", "null"],
-          description: "ISO 8601 duration (e.g. PT1H) if stated, otherwise null.",
-        },
-        recipeYield: {
-          type: ["string", "null"],
-          description: "Servings or yield exactly as stated (e.g. '4 servings', '16 cm Springform').",
-        },
-        recipeCategory: { type: ["string", "null"] },
-        recipeCuisine: { type: ["string", "null"] },
-        keywords: {
-          type: ["array", "null"],
-          items: { type: "string" },
-        },
-        author: { type: ["string", "null"] },
-        recipeIngredient: {
-          type: "array",
-          items: { type: "string" },
-          description:
-            "Every ingredient with its exact quantity, unit, preparation note, and wording as provided in the source. Do not convert units, scale, omit, or invent quantities.",
-        },
-        instructionSections: {
-          type: "array",
-          description:
-            "Ordered instruction sections. Use sectionName when the recipe has named sub-parts (e.g. 'For the crust', 'Sauce'); otherwise use a single section with sectionName null.",
-          items: {
-            type: "object",
-            additionalProperties: false,
-            required: ["steps"],
-            properties: {
-              sectionName: { type: ["string", "null"] },
-              steps: {
-                type: "array",
-                items: { type: "string" },
-                description:
-                  "Sequential preparation steps preserving the exact instructions, temperatures, and timings from the source.",
-              },
-            },
-          },
-        },
-        nutrition: {
-          type: ["object", "null"],
-          additionalProperties: false,
-          properties: {
-            calories: { type: ["string", "null"] },
-            carbohydrateContent: { type: ["string", "null"] },
-            fatContent: { type: ["string", "null"] },
-            fiberContent: { type: ["string", "null"] },
-            proteinContent: { type: ["string", "null"] },
-            sodiumContent: { type: ["string", "null"] },
-            sugarContent: { type: ["string", "null"] },
-            servingSize: { type: ["string", "null"] },
-          },
-        },
-      },
-    },
-  },
-};
+const MAX_INPUT_CHARS = 48_000;
 
 const SYSTEM_PROMPT = `You are a precise, faithful recipe extraction engine. Your job is to extract structured recipe data from arbitrary text (web pages, plain text, social media captions, or video audio transcripts) into the requested JSON schema.
 
@@ -146,6 +61,26 @@ Core rules:
 5. Optional fields:
    - Only fill prepTime, cookTime, totalTime (ISO 8601 durations like PT20M, PT1H15M), recipeYield, recipeCategory, recipeCuisine, keywords, author, description, and nutrition when explicitly stated or directly supported by the source. Otherwise set them to null.`;
 
+/**
+ * Parses JSON returned by an LLM, tolerating optional Markdown fences or surrounding prose.
+ */
+export function parseLlmJson(raw: string): unknown {
+  const trimmed = raw.trim();
+  const fenceMatch = /```(?:json)?\s*([\s\S]*?)\s*```/i.exec(trimmed);
+  const candidate = fenceMatch?.[1]?.trim() ?? trimmed;
+
+  try {
+    return JSON.parse(candidate);
+  } catch {
+    const start = candidate.indexOf("{");
+    const end = candidate.lastIndexOf("}");
+    if (start !== -1 && end > start) {
+      return JSON.parse(candidate.slice(start, end + 1));
+    }
+    throw new SyntaxError("No valid JSON object found in LLM output.");
+  }
+}
+
 function buildUserPrompt(input: ExtractWithLlmInput): string {
   const truncated =
     input.content.length > MAX_INPUT_CHARS
@@ -166,16 +101,93 @@ function buildUserPrompt(input: ExtractWithLlmInput): string {
   return `${contextLines.join("\n")}\n\nExtract the recipe from the following content:\n\n<<<CONTENT\n${truncated}\nCONTENT>>>`;
 }
 
+function extractStatusCode(err: unknown): number | undefined {
+  if (APICallError.isInstance(err)) {
+    return err.statusCode;
+  }
+  if (typeof err === "object" && err !== null) {
+    const record = err as Record<string, unknown>;
+    if (typeof record.statusCode === "number") return record.statusCode;
+    if (typeof record.status_code === "number") return record.status_code;
+    if (typeof record.cause === "object" && record.cause !== null) {
+      return extractStatusCode(record.cause);
+    }
+  }
+  return undefined;
+}
+
+function extractErrorText(err: unknown): string {
+  const parts: string[] = [];
+  if (err instanceof Error && err.message) {
+    parts.push(err.message);
+  }
+  if (APICallError.isInstance(err) && err.responseBody) {
+    parts.push(err.responseBody);
+  }
+  if (typeof err === "object" && err !== null && "cause" in err) {
+    const cause = (err as { cause?: unknown }).cause;
+    if (cause instanceof Error && cause.message) {
+      parts.push(cause.message);
+    }
+  }
+  return parts.join(" ");
+}
+
+function isStructuredOutputUnsupportedError(err: unknown): boolean {
+  const status = extractStatusCode(err);
+  const text = extractErrorText(err);
+
+  if (status === 501) {
+    return true;
+  }
+  if (status === 400 && /structured output|response_format|json_schema/i.test(text)) {
+    return true;
+  }
+  return /structured output is unavailable/i.test(text);
+}
+
+function toLlmAppError(err: unknown): AppError {
+  if (err instanceof AppError) {
+    return err;
+  }
+  if (APICallError.isInstance(err)) {
+    const statusText = err.statusCode !== undefined ? `HTTP ${err.statusCode}: ` : "";
+    return new AppError("LLM_ERROR", `LLM request failed (${statusText}${err.message})`, 502, {
+      cause: err,
+    });
+  }
+  const message = err instanceof Error ? err.message : String(err);
+  return new AppError("LLM_ERROR", `LLM request failed: ${message}`, 502, { cause: err });
+}
+
+let cachedFallbackSystemPrompt: Promise<string> | undefined;
+
+async function getFallbackSystemPrompt(): Promise<string> {
+  if (!cachedFallbackSystemPrompt) {
+    cachedFallbackSystemPrompt = Promise.resolve(zodSchema(llmRecipeOutputSchema).jsonSchema).then(
+      (schema) =>
+        `${SYSTEM_PROMPT}\n\nRespond with ONLY a single valid raw JSON object (no markdown fences, no commentary) conforming strictly to this JSON Schema:\n${JSON.stringify(schema)}`,
+    );
+  }
+  return cachedFallbackSystemPrompt;
+}
+
 export class LlmRecipeExtractor {
-  constructor(private readonly provider: LlmProvider) {}
+  private supportsStructuredOutput = true;
+  private readonly timeoutMs?: number;
+
+  constructor(
+    private readonly model: LanguageModel,
+    options?: LlmRecipeExtractorOptions,
+  ) {
+    if (options?.timeoutMs !== undefined) {
+      this.timeoutMs = options.timeoutMs;
+    }
+  }
 
   async extract(input: ExtractWithLlmInput): Promise<LlmRecipeAssessment> {
-    const raw = await this.provider.completeJson({
-      systemPrompt: SYSTEM_PROMPT,
-      userPrompt: buildUserPrompt(input),
-      schemaName: "recipe_extraction",
-      jsonSchema: EXTRACTION_JSON_SCHEMA,
-    });
+    const userPrompt = buildUserPrompt(input);
+    const raw = await this.generateExtractionPayload(userPrompt);
 
     const parsed = llmRecipeExtractionResultSchema.safeParse(raw);
     if (!parsed.success) {
@@ -214,5 +226,72 @@ export class LlmRecipeExtractor {
       ...(result.reason !== undefined ? { reason: result.reason } : {}),
       recipe,
     };
+  }
+
+  private createAbortSignal(): AbortSignal | undefined {
+    return this.timeoutMs !== undefined ? AbortSignal.timeout(this.timeoutMs) : undefined;
+  }
+
+  private async generateExtractionPayload(userPrompt: string): Promise<unknown> {
+    if (this.supportsStructuredOutput) {
+      const abortSignal = this.createAbortSignal();
+      try {
+        const result = await generateText({
+          model: this.model,
+          system: SYSTEM_PROMPT,
+          prompt: userPrompt,
+          temperature: 0,
+          maxRetries: 1,
+          ...(abortSignal !== undefined ? { abortSignal } : {}),
+          output: Output.object({
+            name: "recipe_extraction",
+            schema: llmRecipeOutputSchema,
+          }),
+        });
+        return result.output;
+      } catch (err) {
+        if (isStructuredOutputUnsupportedError(err)) {
+          // Some backends (e.g. Ollama MLX/NVFP4 or OpenAI-compatible gateways) do not support
+          // grammar-constrained / json_schema structured outputs yet.
+          this.supportsStructuredOutput = false;
+        } else if (NoObjectGeneratedError.isInstance(err) && err.text) {
+          // Tolerate models that emit valid JSON wrapped in markdown fences or omit nullable keys.
+          try {
+            return parseLlmJson(err.text);
+          } catch {
+            throw toLlmAppError(err);
+          }
+        } else {
+          throw toLlmAppError(err);
+        }
+      }
+    }
+
+    const fallbackSystem = await getFallbackSystemPrompt();
+    const abortSignal = this.createAbortSignal();
+    let text: string;
+    try {
+      const result = await generateText({
+        model: this.model,
+        system: fallbackSystem,
+        prompt: userPrompt,
+        temperature: 0,
+        maxRetries: 1,
+        ...(abortSignal !== undefined ? { abortSignal } : {}),
+      });
+      text = result.text;
+    } catch (err) {
+      throw toLlmAppError(err);
+    }
+
+    if (!text.trim()) {
+      throw new AppError("LLM_ERROR", "LLM returned empty content.", 502);
+    }
+
+    try {
+      return parseLlmJson(text);
+    } catch (err) {
+      throw new AppError("LLM_ERROR", "LLM returned invalid JSON output.", 502, { cause: err });
+    }
   }
 }

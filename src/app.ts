@@ -8,7 +8,7 @@ import type { ExtractionResult } from "./extractors/types.js";
 import { VideoRecipeExtractor } from "./extractors/video.js";
 import { WebpageRecipeExtractor } from "./extractors/webpage.js";
 import { YtDlpDownloader } from "./extractors/ytdlp.js";
-import { createLlmProvider } from "./llm/factory.js";
+import { createLlmModel } from "./llm/factory.js";
 import { LlmRecipeExtractor } from "./llm/recipe-extractor.js";
 import { createTranscriber } from "./transcription/factory.js";
 
@@ -44,8 +44,8 @@ export interface AppDependencies {
 }
 
 export function createDependenciesFromConfig(config: AppConfig): AppDependencies {
-  const llmProvider = createLlmProvider(config.llm);
-  const llmExtractor = new LlmRecipeExtractor(llmProvider);
+  const llm = createLlmModel(config.llm);
+  const llmExtractor = new LlmRecipeExtractor(llm.model, { timeoutMs: llm.timeoutMs });
   const transcriber = createTranscriber(config.transcription, config.media);
 
   const downloader = new YtDlpDownloader({
@@ -64,8 +64,8 @@ export function createDependenciesFromConfig(config: AppConfig): AppDependencies
   return {
     service,
     healthInfo: {
-      llmProvider: llmProvider.name,
-      llmModel: llmProvider.model,
+      llmProvider: llm.providerName,
+      llmModel: llm.modelId,
       transcriptionProvider: transcriber.name,
     },
     enableLogger: true,

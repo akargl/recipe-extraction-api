@@ -1,3 +1,4 @@
+import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import { AppError } from "../src/errors.js";
@@ -6,15 +7,40 @@ import { VideoRecipeExtractor } from "../src/extractors/video.js";
 import { WebpageRecipeExtractor } from "../src/extractors/webpage.js";
 import type { MediaDownloader, VideoMetadata } from "../src/extractors/ytdlp.js";
 import { LlmRecipeExtractor } from "../src/llm/recipe-extractor.js";
-import type { LlmProvider } from "../src/llm/types.js";
 import type { Transcriber } from "../src/transcription/types.js";
 
-function createMockLlm(handler: (userPrompt: string) => unknown): LlmProvider {
-  return {
-    name: "mock",
-    model: "mock-model",
-    completeJson: vi.fn(async (req) => handler(req.userPrompt)),
-  };
+function createMockLlm(handler: (userPrompt: string) => unknown): MockLanguageModelV4 {
+  return new MockLanguageModelV4({
+    provider: "mock",
+    modelId: "mock-model",
+    doGenerate: async ({ prompt }) => {
+      const userText = prompt
+        .filter((m) => m.role === "user")
+        .flatMap((m) => (Array.isArray(m.content) ? m.content : []))
+        .filter((p) => p.type === "text")
+        .map((p) => p.text)
+        .join("\n");
+
+      return {
+        content: [{ type: "text", text: JSON.stringify(handler(userText)) }],
+        finishReason: { unified: "stop", raw: "stop" },
+        usage: {
+          inputTokens: {
+            total: 10,
+            noCache: undefined,
+            cacheRead: undefined,
+            cacheWrite: undefined,
+          },
+          outputTokens: {
+            total: 10,
+            text: undefined,
+            reasoning: undefined,
+          },
+        },
+        warnings: [],
+      };
+    },
+  });
 }
 
 describe("WebpageRecipeExtractor", () => {
@@ -43,7 +69,7 @@ describe("WebpageRecipeExtractor", () => {
     const result = await extractor.extract(new URL("https://example.com/cake"));
     expect(result.method).toBe("json-ld");
     expect(result.recipe.name).toBe("Direct JSON-LD Cake");
-    expect(llm.completeJson).not.toHaveBeenCalled();
+    expect(llm.doGenerateCalls).toHaveLength(0);
   });
 
   it("falls back to LLM extraction when no structured schema exists", async () => {
