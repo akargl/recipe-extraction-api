@@ -1,9 +1,10 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { logger } from "hono/logger";
 import { z } from "zod";
 import type { AppConfig } from "./config.js";
 import { AppError } from "./errors.js";
-import { RecipeExtractionService, type ExtractRequest } from "./extractors/service.js";
+import { RecipeExtractionService } from "./extractors/service.js";
+import type { ExtractionResult } from "./extractors/types.js";
 import { VideoRecipeExtractor } from "./extractors/video.js";
 import { WebpageRecipeExtractor } from "./extractors/webpage.js";
 import { YtDlpDownloader } from "./extractors/ytdlp.js";
@@ -11,27 +12,26 @@ import { createLlmProvider } from "./llm/factory.js";
 import { LlmRecipeExtractor } from "./llm/recipe-extractor.js";
 import { createTranscriber } from "./transcription/factory.js";
 
-const extractBodySchema = z
+const extractUrlBodySchema = z
   .object({
-    url: z.string().trim().min(1).optional(),
-    text: z.string().trim().min(1).max(100_000).optional(),
+    url: z.string().trim().min(1, '"url" must not be empty.'),
     language: z
       .string()
       .trim()
-      .regex(/^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})?$|^auto$/, "Invalid language code")
+      .regex(/^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})?$|^auto$/, "Invalid language code.")
       .optional(),
   })
-  .strict()
-  .superRefine((data, ctx) => {
-    const hasUrl = data.url !== undefined;
-    const hasText = data.text !== undefined;
-    if (hasUrl === hasText) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: 'Provide exactly one of "url" or "text".',
-      });
-    }
-  });
+  .strict();
+
+const extractTextBodySchema = z
+  .object({
+    text: z
+      .string()
+      .trim()
+      .min(1, '"text" must not be empty.')
+      .max(100_000, '"text" must not exceed 100,000 characters.'),
+  })
+  .strict();
 
 export interface AppDependencies {
   service: RecipeExtractionService;
@@ -72,6 +72,46 @@ export function createDependenciesFromConfig(config: AppConfig): AppDependencies
   };
 }
 
+async function parseJsonBody<T extends z.ZodTypeAny>(
+  c: Context,
+  schema: T,
+): Promise<z.infer<T>> {
+  let rawBody: unknown;
+  try {
+    rawBody = await c.req.json();
+  } catch {
+    throw new AppError("INVALID_REQUEST", "Request body must be valid JSON.", 400);
+  }
+
+  const parsed = schema.safeParse(rawBody);
+  if (!parsed.success) {
+    const issues = parsed.error.issues.map((issue) => ({
+      path: issue.path.join(".") || "$",
+      message: issue.message,
+    }));
+    throw new AppError(
+      "INVALID_REQUEST",
+      issues.map((i) => (i.path === "$" ? i.message : `${i.path}: ${i.message}`)).join("; "),
+      400,
+      { details: { issues } },
+    );
+  }
+
+  return parsed.data;
+}
+
+function recipeResponse(c: Context, result: ExtractionResult): Response {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/ld+json; charset=utf-8",
+    "X-Extraction-Method": result.method,
+  };
+  if (result.sourceUrl !== undefined) {
+    headers["X-Source-Url"] = result.sourceUrl;
+  }
+
+  return c.body(JSON.stringify(result.recipe), 200, headers);
+}
+
 export function createApp(deps: AppDependencies): Hono {
   const app = new Hono();
 
@@ -92,42 +132,19 @@ export function createApp(deps: AppDependencies): Hono {
     });
   });
 
-  app.post("/extract", async (c) => {
-    let rawBody: unknown;
-    try {
-      rawBody = await c.req.json();
-    } catch {
-      throw new AppError("INVALID_REQUEST", "Request body must be valid JSON.", 400);
-    }
+  app.post("/extract/url", async (c) => {
+    const body = await parseJsonBody(c, extractUrlBodySchema);
+    const result = await deps.service.extractFromUrl(
+      body.url,
+      body.language !== undefined ? { language: body.language } : undefined,
+    );
+    return recipeResponse(c, result);
+  });
 
-    const parsed = extractBodySchema.safeParse(rawBody);
-    if (!parsed.success) {
-      throw new AppError(
-        "INVALID_REQUEST",
-        parsed.error.issues.map((i) => i.message).join("; "),
-        400,
-      );
-    }
-
-    const request: ExtractRequest =
-      parsed.data.url !== undefined
-        ? {
-            url: parsed.data.url,
-            ...(parsed.data.language !== undefined ? { language: parsed.data.language } : {}),
-          }
-        : { text: parsed.data.text! };
-
-    const result = await deps.service.extract(request);
-
-    const headers: Record<string, string> = {
-      "Content-Type": "application/ld+json; charset=utf-8",
-      "X-Extraction-Method": result.method,
-    };
-    if (result.sourceUrl !== undefined) {
-      headers["X-Source-Url"] = result.sourceUrl;
-    }
-
-    return c.body(JSON.stringify(result.recipe), 200, headers);
+  app.post("/extract/text", async (c) => {
+    const body = await parseJsonBody(c, extractTextBodySchema);
+    const result = await deps.service.extractFromText(body.text);
+    return recipeResponse(c, result);
   });
 
   app.notFound((c) => {

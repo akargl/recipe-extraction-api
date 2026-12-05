@@ -43,24 +43,30 @@ pnpm build && pnpm start
 ### `GET /health`
 Returns server status and active LLM / transcription providers.
 
-### `POST /extract`
-Request body (provide either `url` or `text`):
+### `POST /extract/url`
+Extract a recipe from a website, Instagram post/reel, or YouTube video:
 
 ```json
 { "url": "https://www.veganevibes.de/der-perfekte-vegane-gugelhupf/" }
 ```
 
+Optional `language` hint for subtitle/audio transcription (defaults to auto-detect):
+
 ```json
 { "url": "https://www.instagram.com/p/Df_ztIyOL-Y/", "language": "en" }
 ```
+
+### `POST /extract/text`
+Extract a recipe from provided plain text:
 
 ```json
 { "text": "200g flour, 2 eggs, 250ml milk, pinch of salt. Whisk together and fry in butter." }
 ```
 
-Response:
+Response for both endpoints:
 - `200 OK` with `Content-Type: application/ld+json; charset=utf-8` containing the `https://schema.org/Recipe` JSON-LD object.
 - Response header `X-Extraction-Method` indicates how it was extracted (`json-ld`, `microdata`, `webpage-llm`, `text-llm`, `video-description-llm`, `video-subtitles-llm`, `video-audio-llm`).
+- `POST /extract/url` also includes `X-Source-Url`.
 
 ## Configuration
 
