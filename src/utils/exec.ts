@@ -10,16 +10,25 @@ export interface ExecOptions {
   cwd?: string;
   timeoutMs: number;
   maxBuffer?: number;
+  signal?: AbortSignal;
 }
 
 /**
- * Runs a binary directly via execFile (no shell interpolation) with timeout enforcement.
+ * Runs a binary directly via execFile (no shell interpolation) with timeout and cancellation enforcement.
  */
 export function runCommand(
   binary: string,
   args: readonly string[],
   options: ExecOptions,
 ): Promise<ExecResult> {
+  if (options.signal?.aborted) {
+    return Promise.reject(
+      options.signal.reason instanceof Error
+        ? options.signal.reason
+        : new DOMException("The operation was aborted.", "AbortError"),
+    );
+  }
+
   return new Promise((resolve, reject) => {
     execFile(
       binary,
@@ -29,6 +38,7 @@ export function runCommand(
         timeout: options.timeoutMs,
         maxBuffer: options.maxBuffer ?? 20 * 1024 * 1024,
         encoding: "utf8",
+        ...(options.signal !== undefined ? { signal: options.signal } : {}),
       },
       (error, stdout, stderr) => {
         if (!error) {
@@ -41,6 +51,15 @@ export function runCommand(
           signal?: NodeJS.Signals | null;
           code?: string | number;
         };
+
+        if (options.signal?.aborted || errWithCode.code === "ABORT_ERR" || error.name === "AbortError") {
+          reject(
+            options.signal?.reason instanceof Error
+              ? options.signal.reason
+              : new DOMException("The operation was aborted.", "AbortError"),
+          );
+          return;
+        }
 
         if (errWithCode.code === "ENOENT") {
           reject(new Error(`Required executable not found on PATH: "${binary}"`));

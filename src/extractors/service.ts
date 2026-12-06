@@ -2,13 +2,27 @@ import type { RecipeCache } from "../cache/types.js";
 import { AppError } from "../errors.js";
 import type { LlmRecipeExtractor } from "../llm/recipe-extractor.js";
 import { classifyUrl, normalizeUrlForCache, parseHttpUrl } from "../utils/url.js";
-import type { ExtractionResult } from "./types.js";
+import type { ExtractionResult, StageCallback } from "./types.js";
 import type { VideoRecipeExtractor } from "./video.js";
 import type { WebpageRecipeExtractor } from "./webpage.js";
 
 export interface ExtractUrlOptions {
   language?: string;
   skipCache?: boolean;
+  onStage?: StageCallback;
+  signal?: AbortSignal;
+}
+
+export interface ExtractTextOptions {
+  onStage?: StageCallback;
+  signal?: AbortSignal;
+}
+
+function isAbortError(err: unknown): boolean {
+  return (
+    err instanceof Error &&
+    (err.name === "AbortError" || (err as NodeJS.ErrnoException).code === "ABORT_ERR")
+  );
 }
 
 export class RecipeExtractionService {
@@ -21,36 +35,65 @@ export class RecipeExtractionService {
     private readonly cache?: RecipeCache,
   ) {}
 
+  async getCachedUrl(url: string | URL): Promise<ExtractionResult | undefined> {
+    if (!this.cache) {
+      return undefined;
+    }
+    const parsedUrl = typeof url === "string" ? parseHttpUrl(url) : url;
+    const cacheKey = normalizeUrlForCache(parsedUrl);
+    const cached = await this.readCacheSafe(cacheKey);
+    if (!cached) {
+      return undefined;
+    }
+    return {
+      recipe: cached.recipe,
+      method: cached.method,
+      ...(cached.sourceUrl !== undefined ? { sourceUrl: cached.sourceUrl } : {}),
+      cacheStatus: "hit",
+    };
+  }
+
   async extractFromUrl(url: string, options?: ExtractUrlOptions): Promise<ExtractionResult> {
     const parsedUrl = parseHttpUrl(url);
     const cacheKey = normalizeUrlForCache(parsedUrl);
+    const urlKind = classifyUrl(parsedUrl);
+    const inFlightKey =
+      urlKind === "youtube" || urlKind === "instagram"
+        ? `${cacheKey}::${options?.language ?? "auto"}`
+        : cacheKey;
     const skipCache = options?.skipCache === true;
 
     if (this.cache && !skipCache) {
-      const cached = await this.readCacheSafe(cacheKey);
+      const cached = await this.getCachedUrl(parsedUrl);
       if (cached) {
-        return {
-          recipe: cached.recipe,
-          method: cached.method,
-          ...(cached.sourceUrl !== undefined ? { sourceUrl: cached.sourceUrl } : {}),
-          cacheStatus: "hit",
-        };
+        return cached;
       }
 
-      const existing = this.inFlight.get(cacheKey);
+      const existing = this.inFlight.get(inFlightKey);
       if (existing) {
-        const sharedResult = await existing;
-        return {
-          ...sharedResult,
-          cacheStatus: "hit",
-        };
+        try {
+          const sharedResult = await existing;
+          return {
+            ...sharedResult,
+            cacheStatus: "hit",
+          };
+        } catch (err) {
+          // If the original caller aborted their request while this caller is still active,
+          // fall through and execute a fresh extraction instead of failing this caller.
+          if (isAbortError(err) && !options?.signal?.aborted) {
+            // Fall through to fresh extraction below.
+          } else {
+            throw err;
+          }
+        }
       }
     }
 
-    const extractPromise = this.runUrlExtraction(parsedUrl, cacheKey, options?.language);
+    options?.signal?.throwIfAborted();
+    const extractPromise = this.runUrlExtraction(parsedUrl, cacheKey, options);
 
     if (this.cache && !skipCache) {
-      this.inFlight.set(cacheKey, extractPromise);
+      this.inFlight.set(inFlightKey, extractPromise);
     }
 
     try {
@@ -63,8 +106,8 @@ export class RecipeExtractionService {
         cacheStatus: skipCache ? "bypass" : "miss",
       };
     } finally {
-      if (this.inFlight.get(cacheKey) === extractPromise) {
-        this.inFlight.delete(cacheKey);
+      if (this.inFlight.get(inFlightKey) === extractPromise) {
+        this.inFlight.delete(inFlightKey);
       }
     }
   }
@@ -72,18 +115,34 @@ export class RecipeExtractionService {
   private async runUrlExtraction(
     parsedUrl: URL,
     cacheKey: string,
-    language?: string,
+    options?: ExtractUrlOptions,
   ): Promise<ExtractionResult> {
     const kind = classifyUrl(parsedUrl);
     const result =
       kind === "youtube" || kind === "instagram"
         ? await this.videoExtractor.extract(
             parsedUrl,
-            language !== undefined ? { language } : undefined,
+            options?.language !== undefined ||
+              options?.onStage !== undefined ||
+              options?.signal !== undefined
+              ? {
+                  ...(options?.language !== undefined ? { language: options.language } : {}),
+                  ...(options?.onStage !== undefined ? { onStage: options.onStage } : {}),
+                  ...(options?.signal !== undefined ? { signal: options.signal } : {}),
+                }
+              : undefined,
           )
-        : await this.webpageExtractor.extract(parsedUrl);
+        : await this.webpageExtractor.extract(
+            parsedUrl,
+            options?.onStage !== undefined || options?.signal !== undefined
+              ? {
+                  ...(options?.onStage !== undefined ? { onStage: options.onStage } : {}),
+                  ...(options?.signal !== undefined ? { signal: options.signal } : {}),
+                }
+              : undefined,
+          );
 
-    if (this.cache) {
+    if (this.cache && !options?.signal?.aborted) {
       await this.writeCacheSafe(cacheKey, parsedUrl.href, result);
     }
 
@@ -126,10 +185,13 @@ export class RecipeExtractionService {
     }
   }
 
-  async extractFromText(text: string): Promise<ExtractionResult> {
+  async extractFromText(text: string, options?: ExtractTextOptions): Promise<ExtractionResult> {
+    options?.signal?.throwIfAborted();
+    options?.onStage?.("extracting_recipe", "Extracting recipe from plain text");
     const assessment = await this.llmExtractor.extract({
       content: text,
       inputKind: "plain-text",
+      ...(options?.signal !== undefined ? { signal: options.signal } : {}),
     });
 
     if (!assessment.hasRecipe || !assessment.recipe) {

@@ -25,6 +25,7 @@ export interface ExtractWithLlmInput {
   content: string;
   inputKind: ExtractionInputKind;
   metadata?: RecipeSourceMetadata;
+  signal?: AbortSignal;
 }
 
 export interface LlmRecipeAssessment {
@@ -186,8 +187,9 @@ export class LlmRecipeExtractor {
   }
 
   async extract(input: ExtractWithLlmInput): Promise<LlmRecipeAssessment> {
+    input.signal?.throwIfAborted();
     const userPrompt = buildUserPrompt(input);
-    const raw = await this.generateExtractionPayload(userPrompt);
+    const raw = await this.generateExtractionPayload(userPrompt, input.signal);
 
     const parsed = llmRecipeExtractionResultSchema.safeParse(raw);
     if (!parsed.success) {
@@ -228,13 +230,21 @@ export class LlmRecipeExtractor {
     };
   }
 
-  private createAbortSignal(): AbortSignal | undefined {
-    return this.timeoutMs !== undefined ? AbortSignal.timeout(this.timeoutMs) : undefined;
+  private createAbortSignal(externalSignal?: AbortSignal): AbortSignal | undefined {
+    const timeoutSignal =
+      this.timeoutMs !== undefined ? AbortSignal.timeout(this.timeoutMs) : undefined;
+    if (timeoutSignal && externalSignal) {
+      return AbortSignal.any([timeoutSignal, externalSignal]);
+    }
+    return externalSignal ?? timeoutSignal;
   }
 
-  private async generateExtractionPayload(userPrompt: string): Promise<unknown> {
+  private async generateExtractionPayload(
+    userPrompt: string,
+    externalSignal?: AbortSignal,
+  ): Promise<unknown> {
     if (this.supportsStructuredOutput) {
-      const abortSignal = this.createAbortSignal();
+      const abortSignal = this.createAbortSignal(externalSignal);
       try {
         const result = await generateText({
           model: this.model,
@@ -250,6 +260,9 @@ export class LlmRecipeExtractor {
         });
         return result.output;
       } catch (err) {
+        if (externalSignal?.aborted) {
+          throw err;
+        }
         if (isStructuredOutputUnsupportedError(err)) {
           // Some backends (e.g. Ollama MLX/NVFP4 or OpenAI-compatible gateways) do not support
           // grammar-constrained / json_schema structured outputs yet.
@@ -267,8 +280,9 @@ export class LlmRecipeExtractor {
       }
     }
 
+    externalSignal?.throwIfAborted();
     const fallbackSystem = await getFallbackSystemPrompt();
-    const abortSignal = this.createAbortSignal();
+    const abortSignal = this.createAbortSignal(externalSignal);
     let text: string;
     try {
       const result = await generateText({
@@ -281,6 +295,9 @@ export class LlmRecipeExtractor {
       });
       text = result.text;
     } catch (err) {
+      if (externalSignal?.aborted) {
+        throw err;
+      }
       throw toLlmAppError(err);
     }
 

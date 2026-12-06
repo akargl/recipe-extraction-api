@@ -41,10 +41,10 @@ pnpm build && pnpm start
 ## Endpoints
 
 ### `GET /health`
-Returns server status and active LLM / transcription providers.
+Returns server status, active LLM / transcription providers, cache backend, and live job queue stats (configured per-lane concurrency, backpressure limits, and queued/running counts).
 
-### `POST /extract/url`
-Extract a recipe from a website, Instagram post/reel, or YouTube video:
+### `POST /jobs/extract/url`
+Submit a website, Instagram post/reel, or YouTube video URL for asynchronous recipe extraction:
 
 ```json
 { "url": "https://www.veganevibes.de/der-perfekte-vegane-gugelhupf/" }
@@ -58,17 +58,43 @@ Optional `language` hint for subtitle/audio transcription (defaults to auto-dete
 
 Sending a `Cache-Control: no-cache` request header also bypasses the cache when `skipCache` is omitted. Successful fresh extractions update the cached entry for the URL.
 
-### `POST /extract/text`
-Extract a recipe from provided plain text:
+Responses:
+- **`200 OK` (immediate cache hit):** When caching is enabled and the URL is already cached (and not bypassed), returns immediately without queueing (`X-Cache: HIT`, `X-Extraction-Method`, `X-Source-Url`):
+  ```json
+  {
+    "status": "completed",
+    "stage": "completed",
+    "result": {
+      "recipe": { "@context": "https://schema.org", "@type": "Recipe", "...": "..." },
+      "method": "json-ld",
+      "sourceUrl": "https://...",
+      "cacheStatus": "hit"
+    }
+  }
+  ```
+- **`202 Accepted` (queued / deduplicated):** Returns a job snapshot with `Location: /jobs/<id>`, `statusUrl`, and `eventsUrl`. Concurrent submissions of equivalent URLs (when not bypassing cache) coalesce onto the active job (`X-Job-Deduplicated: true`); note that cancelling a shared job cancels it for all callers referencing that ID (use `skipCache: true` for an isolated run).
+- **`503 Service Unavailable` (`QUEUE_FULL`):** Returned with a `Retry-After` header when global or per-lane queue backpressure limits are reached.
+
+### `POST /jobs/extract/text`
+Submit plain text for asynchronous recipe extraction:
 
 ```json
 { "text": "200g flour, 2 eggs, 250ml milk, pinch of salt. Whisk together and fry in butter." }
 ```
 
-Response for both endpoints:
-- `200 OK` with `Content-Type: application/ld+json; charset=utf-8` containing the `https://schema.org/Recipe` JSON-LD object.
-- Response header `X-Extraction-Method` indicates how it was extracted (`json-ld`, `microdata`, `webpage-llm`, `text-llm`, `video-description-llm`, `video-subtitles-llm`, `video-audio-llm`).
-- `POST /extract/url` also includes `X-Source-Url` and `X-Cache` (`HIT`, `MISS`, or `BYPASS` when caching is enabled).
+Returns `202 Accepted` with `Location: /jobs/<id>` and the queued job snapshot (or `503 QUEUE_FULL` under backpressure).
+
+### `GET /jobs/:id`
+Poll the current state of an extraction job (`queued`, `running`, `completed`, `failed`, or `cancelled`), including its current pipeline `stage`, `queuePosition` (while queued), timestamps, and terminal `result` (containing the `https://schema.org/Recipe` JSON-LD document, `method`, `sourceUrl`, and `cacheStatus`) or structured `error`.
+
+### `GET /jobs/:id/events`
+Server-Sent Events (`text/event-stream`) stream for real-time job updates:
+- Emits an initial `snapshot` event (or immediate terminal event if already finished), followed by `stage` progress events (`fetching_page`, `fetching_metadata`, `downloading_subtitles`, `downloading_audio`, `transcribing_audio`, `extracting_recipe`) and a terminal `completed`, `failed`, or `cancelled` event before closing.
+- Browser `EventSource` clients should call `eventSource.close()` on terminal events; if a browser auto-reconnects with `Last-Event-ID` after completion, the endpoint responds with `204 No Content` to stop reconnection loops.
+- Emits periodic `: keepalive` comments to keep reverse proxies from timing out idle streams.
+
+### `DELETE /jobs/:id`
+Cancel a `queued` or `running` job (propagating `AbortSignal` to in-flight HTTP fetches, `yt-dlp`, `whisper-cli`, and LLM calls). Returns `200 OK` with the cancelled job snapshot (idempotent if already cancelled) or `409 Conflict` (`JOB_NOT_CANCELLABLE`) if already completed or failed.
 
 ## Configuration
 
@@ -76,3 +102,4 @@ See [`.env.example`](./.env.example). LLM provider handling uses the [Vercel AI 
 - `LLM_PROVIDER`: `ollama` (default, e.g. `qwen3.5:latest` or `gemma4:latest`), `openai` (any OpenAI-compatible endpoint: OpenAI, OpenRouter, Groq, Gemini, etc.), or `anthropic`.
 - `TRANSCRIPTION_PROVIDER`: `whisper-cli` (local `whisper.cpp`, default) or `openai` (OpenAI Whisper, Groq Whisper, or local `whisper-server`).
 - `CACHE_ENABLED`, `CACHE_DB_PATH`, `CACHE_TTL_MS`: persistent SQLite URL → recipe cache (`./data/recipe-cache.sqlite` by default, no expiration unless `CACHE_TTL_MS > 0`).
+- `JOBS_DB_PATH`, `JOBS_CONCURRENCY_TEXT`, `JOBS_CONCURRENCY_WEBPAGE`, `JOBS_CONCURRENCY_VIDEO`, `JOBS_MAX_QUEUE_SIZE`, `JOBS_MAX_QUEUE_SIZE_{TEXT,WEBPAGE,VIDEO}`, `JOBS_RETENTION_MS`, `JOBS_MAX_ATTEMPTS`, `JOBS_RETRY_AFTER_SECONDS`, `JOBS_SSE_HEARTBEAT_MS`: single-process SQLite-backed persistent job queue (behind async-capable `ExtractionJobQueue` / `JobQueueStore` interfaces for swapping to external brokers like BullMQ/Redis or pg-boss) with independent per-lane concurrency and backpressure.

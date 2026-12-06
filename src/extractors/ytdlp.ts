@@ -18,14 +18,15 @@ export interface VideoMetadata {
 }
 
 export interface MediaDownloader {
-  fetchMetadata(url: string): Promise<VideoMetadata>;
+  fetchMetadata(url: string, signal?: AbortSignal): Promise<VideoMetadata>;
   downloadSubtitles(
     url: string,
     metadata: VideoMetadata,
     workDir: string,
     preferredLanguage?: string,
+    signal?: AbortSignal,
   ): Promise<string | undefined>;
-  downloadAudio(url: string, workDir: string): Promise<string>;
+  downloadAudio(url: string, workDir: string, signal?: AbortSignal): Promise<string>;
 }
 
 export interface YtDlpConfig {
@@ -95,11 +96,14 @@ export class YtDlpDownloader implements MediaDownloader {
     return args;
   }
 
-  async fetchMetadata(url: string): Promise<VideoMetadata> {
+  async fetchMetadata(url: string, signal?: AbortSignal): Promise<VideoMetadata> {
     const result = await runCommand(
       this.config.binaryPath,
       [...this.baseArgs(), "--dump-single-json", "--skip-download", url],
-      { timeoutMs: this.config.timeoutMs },
+      {
+        timeoutMs: this.config.timeoutMs,
+        ...(signal !== undefined ? { signal } : {}),
+      },
     );
 
     if (result.exitCode !== 0) {
@@ -148,6 +152,7 @@ export class YtDlpDownloader implements MediaDownloader {
     metadata: VideoMetadata,
     workDir: string,
     preferredLanguage?: string,
+    signal?: AbortSignal,
   ): Promise<string | undefined> {
     const manualLang = selectSubtitleTrack(
       metadata.subtitles,
@@ -176,7 +181,10 @@ export class YtDlpDownloader implements MediaDownloader {
         join(workDir, "sub.%(ext)s"),
         url,
       ],
-      { timeoutMs: this.config.timeoutMs },
+      {
+        timeoutMs: this.config.timeoutMs,
+        ...(signal !== undefined ? { signal } : {}),
+      },
     );
 
     if (result.exitCode !== 0) {
@@ -196,7 +204,7 @@ export class YtDlpDownloader implements MediaDownloader {
     return parsed.length > 0 ? parsed : undefined;
   }
 
-  async downloadAudio(url: string, workDir: string): Promise<string> {
+  async downloadAudio(url: string, workDir: string, signal?: AbortSignal): Promise<string> {
     const result = await runCommand(
       this.config.binaryPath,
       [
@@ -207,7 +215,10 @@ export class YtDlpDownloader implements MediaDownloader {
         join(workDir, "media.%(ext)s"),
         url,
       ],
-      { timeoutMs: this.config.timeoutMs },
+      {
+        timeoutMs: this.config.timeoutMs,
+        ...(signal !== undefined ? { signal } : {}),
+      },
     );
 
     if (result.exitCode !== 0) {

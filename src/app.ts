@@ -1,15 +1,24 @@
 import { Hono, type Context } from "hono";
 import { logger } from "hono/logger";
+import { streamSSE } from "hono/streaming";
 import { z } from "zod";
 import { SqliteRecipeCache } from "./cache/sqlite-recipe-cache.js";
 import type { RecipeCache } from "./cache/types.js";
 import type { AppConfig } from "./config.js";
 import { AppError } from "./errors.js";
-import { type ExtractUrlOptions, RecipeExtractionService } from "./extractors/service.js";
+import { RecipeExtractionService } from "./extractors/service.js";
 import type { ExtractionResult } from "./extractors/types.js";
 import { VideoRecipeExtractor } from "./extractors/video.js";
 import { WebpageRecipeExtractor } from "./extractors/webpage.js";
 import { YtDlpDownloader } from "./extractors/ytdlp.js";
+import { LocalExtractionJobQueue } from "./jobs/local-job-queue.js";
+import { SqliteJobQueueStore } from "./jobs/sqlite-job-store.js";
+import {
+  isTerminalJobStatus,
+  type ExtractionJobQueue,
+  type JobEvent,
+  type SubmitUrlJobInput,
+} from "./jobs/types.js";
 import { createLlmModel } from "./llm/factory.js";
 import { LlmRecipeExtractor } from "./llm/recipe-extractor.js";
 import { createTranscriber } from "./transcription/factory.js";
@@ -39,7 +48,7 @@ const extractTextBodySchema = z
   .strict();
 
 export interface AppDependencies {
-  service: RecipeExtractionService;
+  jobQueue: ExtractionJobQueue;
   healthInfo: {
     llmProvider: string;
     llmModel: string;
@@ -49,6 +58,7 @@ export interface AppDependencies {
       backend: string;
     };
   };
+  sseHeartbeatMs?: number;
   enableLogger?: boolean;
   close?: () => void | Promise<void>;
 }
@@ -79,8 +89,24 @@ export function createDependenciesFromConfig(config: AppConfig): AppDependencies
   const videoExtractor = new VideoRecipeExtractor(downloader, transcriber, llmExtractor);
   const service = new RecipeExtractionService(webpageExtractor, videoExtractor, llmExtractor, cache);
 
-  return {
+  const jobStore = new SqliteJobQueueStore({
+    dbPath: config.jobs.dbPath,
+  });
+  const jobQueue = new LocalExtractionJobQueue({
+    store: jobStore,
     service,
+    concurrency: config.jobs.concurrency,
+    maxQueueSize: config.jobs.maxQueueSize,
+    ...(config.jobs.maxQueueSizePerLane !== undefined
+      ? { maxQueueSizePerLane: config.jobs.maxQueueSizePerLane }
+      : {}),
+    retryAfterSeconds: config.jobs.retryAfterSeconds,
+    retentionMs: config.jobs.retentionMs,
+    maxAttempts: config.jobs.maxAttempts,
+  });
+
+  return {
+    jobQueue,
     healthInfo: {
       llmProvider: llm.providerName,
       llmModel: llm.modelId,
@@ -90,8 +116,12 @@ export function createDependenciesFromConfig(config: AppConfig): AppDependencies
         backend: cache?.backend ?? "none",
       },
     },
+    sseHeartbeatMs: config.jobs.sseHeartbeatMs,
     enableLogger: true,
-    close: () => cache?.close(),
+    close: async () => {
+      await jobQueue.close();
+      await cache?.close();
+    },
   };
 }
 
@@ -132,46 +162,49 @@ function shouldBypassCacheFromHeader(cacheControl: string | undefined): boolean 
   return directives.includes("no-cache") || directives.includes("no-store");
 }
 
-function buildExtractUrlOptions(
-  c: Context,
-  body: ExtractUrlBody,
-): ExtractUrlOptions | undefined {
+function buildSubmitUrlInput(c: Context, body: ExtractUrlBody): SubmitUrlJobInput {
   const skipCache =
     body.skipCache ?? shouldBypassCacheFromHeader(c.req.header("cache-control"));
 
-  if (body.language === undefined && !skipCache) {
-    return undefined;
-  }
-
   return {
+    url: body.url,
     ...(body.language !== undefined ? { language: body.language } : {}),
     ...(skipCache ? { skipCache: true } : {}),
   };
 }
 
-function recipeResponse(c: Context, result: ExtractionResult): Response {
+function cachedResultResponse(c: Context, result: ExtractionResult): Response {
   const headers: Record<string, string> = {
-    "Content-Type": "application/ld+json; charset=utf-8",
     "X-Extraction-Method": result.method,
+    "X-Cache": (result.cacheStatus ?? "hit").toUpperCase(),
   };
   if (result.sourceUrl !== undefined) {
     headers["X-Source-Url"] = result.sourceUrl;
   }
-  if (result.cacheStatus !== undefined) {
-    headers["X-Cache"] = result.cacheStatus.toUpperCase();
-  }
 
-  return c.body(JSON.stringify(result.recipe), 200, headers);
+  return c.json(
+    {
+      status: "completed",
+      stage: "completed",
+      result,
+    },
+    200,
+    headers,
+  );
 }
+
+const DEFAULT_SSE_HEARTBEAT_MS = 15_000;
 
 export function createApp(deps: AppDependencies): Hono {
   const app = new Hono();
+  const sseHeartbeatMs = deps.sseHeartbeatMs ?? DEFAULT_SSE_HEARTBEAT_MS;
 
   if (deps.enableLogger) {
     app.use("*", logger());
   }
 
-  app.get("/health", (c) => {
+  app.get("/health", async (c) => {
+    const jobStats = await deps.jobQueue.getStats();
     return c.json({
       status: "ok",
       llm: {
@@ -182,20 +215,171 @@ export function createApp(deps: AppDependencies): Hono {
         provider: deps.healthInfo.transcriptionProvider,
       },
       ...(deps.healthInfo.cache !== undefined ? { cache: deps.healthInfo.cache } : {}),
+      jobs: jobStats,
     });
   });
 
-  app.post("/extract/url", async (c) => {
+  app.post("/jobs/extract/url", async (c) => {
     const body = await parseJsonBody(c, extractUrlBodySchema);
-    const options = buildExtractUrlOptions(c, body);
-    const result = await deps.service.extractFromUrl(body.url, options);
-    return recipeResponse(c, result);
+    const input = buildSubmitUrlInput(c, body);
+    const submitted = await deps.jobQueue.submitUrl(input);
+
+    if (submitted.kind === "cached") {
+      return cachedResultResponse(c, submitted.result);
+    }
+
+    const headers: Record<string, string> = {
+      Location: submitted.job.statusUrl,
+    };
+    if (submitted.deduplicated) {
+      headers["X-Job-Deduplicated"] = "true";
+    }
+
+    return c.json(submitted.job, 202, headers);
   });
 
-  app.post("/extract/text", async (c) => {
+  app.post("/jobs/extract/text", async (c) => {
     const body = await parseJsonBody(c, extractTextBodySchema);
-    const result = await deps.service.extractFromText(body.text);
-    return recipeResponse(c, result);
+    const submitted = await deps.jobQueue.submitText({ text: body.text });
+
+    if (submitted.kind === "cached") {
+      return cachedResultResponse(c, submitted.result);
+    }
+
+    return c.json(submitted.job, 202, {
+      Location: submitted.job.statusUrl,
+    });
+  });
+
+  app.get("/jobs/:id", async (c) => {
+    const id = c.req.param("id");
+    const job = await deps.jobQueue.getJob(id);
+    if (!job) {
+      throw new AppError("JOB_NOT_FOUND", `Job "${id}" not found.`, 404);
+    }
+    return c.json(job, 200);
+  });
+
+  app.delete("/jobs/:id", async (c) => {
+    const id = c.req.param("id");
+    const job = await deps.jobQueue.cancelJob(id);
+    if (!job) {
+      throw new AppError("JOB_NOT_FOUND", `Job "${id}" not found.`, 404);
+    }
+    return c.json(job, 200);
+  });
+
+  app.get("/jobs/:id/events", async (c) => {
+    const id = c.req.param("id");
+    const pendingEvents: JobEvent[] = [];
+    let closed = false;
+    let notifyWaiter: (() => void) | undefined;
+
+    const wake = (): void => {
+      const fn = notifyWaiter;
+      notifyWaiter = undefined;
+      fn?.();
+    };
+
+    const subscription = await deps.jobQueue.subscribe(
+      id,
+      (event) => {
+        pendingEvents.push(event);
+        wake();
+      },
+      () => {
+        closed = true;
+        wake();
+      },
+    );
+
+    if (!subscription) {
+      throw new AppError("JOB_NOT_FOUND", `Job "${id}" not found.`, 404);
+    }
+
+    // Per the EventSource spec, returning 204 when a browser auto-reconnects with Last-Event-ID
+    // to an already-finished job permanently stops the client from reconnecting in a loop.
+    if (isTerminalJobStatus(subscription.snapshot.status) && c.req.header("last-event-id")) {
+      subscription.unsubscribe();
+      return c.body(null, 204);
+    }
+
+    c.header("Cache-Control", "no-cache, no-transform");
+    c.header("X-Accel-Buffering", "no");
+
+    return streamSSE(c, async (stream) => {
+      stream.onAbort(() => {
+        closed = true;
+        wake();
+      });
+
+      const waitForActivity = (): Promise<void> => {
+        if (closed || stream.aborted || pendingEvents.length > 0) {
+          return Promise.resolve();
+        }
+        return new Promise<void>((resolve) => {
+          const timer = setTimeout(() => {
+            notifyWaiter = undefined;
+            resolve();
+          }, sseHeartbeatMs);
+          timer.unref?.();
+          notifyWaiter = () => {
+            clearTimeout(timer);
+            resolve();
+          };
+        });
+      };
+
+      try {
+        const initial = subscription.snapshot;
+        if (isTerminalJobStatus(initial.status)) {
+          await stream.writeSSE({
+            id: `${initial.id}:terminal`,
+            event: initial.status,
+            data: JSON.stringify(initial),
+          });
+          return;
+        }
+
+        await stream.writeSSE({
+          id: `${initial.id}:0`,
+          event: "snapshot",
+          data: JSON.stringify(initial),
+        });
+
+        // If the queue is already shutting down, close cleanly after emitting the current snapshot.
+        if (subscription.closed) {
+          return;
+        }
+
+        while (!closed && !stream.aborted) {
+          while (pendingEvents.length > 0) {
+            const event = pendingEvents.shift();
+            if (!event) break;
+            await stream.writeSSE({
+              id: event.id,
+              event: event.type,
+              data: JSON.stringify(event.job),
+            });
+            if (isTerminalJobStatus(event.job.status)) {
+              return;
+            }
+          }
+
+          if (closed || stream.aborted) {
+            break;
+          }
+
+          await waitForActivity();
+
+          if (pendingEvents.length === 0 && !closed && !stream.aborted) {
+            await stream.write(": keepalive\n\n");
+          }
+        }
+      } finally {
+        subscription.unsubscribe();
+      }
+    });
   });
 
   app.notFound((c) => {
@@ -221,6 +405,7 @@ export function createApp(deps: AppDependencies): Hono {
           },
         },
         err.status,
+        err.headers,
       );
     }
 

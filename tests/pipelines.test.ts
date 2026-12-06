@@ -1,11 +1,14 @@
 import { MockLanguageModelV4 } from "ai/test";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/app.js";
 import { AppError } from "../src/errors.js";
 import { RecipeExtractionService } from "../src/extractors/service.js";
 import { VideoRecipeExtractor } from "../src/extractors/video.js";
 import { WebpageRecipeExtractor } from "../src/extractors/webpage.js";
 import type { MediaDownloader, VideoMetadata } from "../src/extractors/ytdlp.js";
+import { LocalExtractionJobQueue } from "../src/jobs/local-job-queue.js";
+import { SqliteJobQueueStore } from "../src/jobs/sqlite-job-store.js";
+import type { JobSnapshot } from "../src/jobs/types.js";
 import { LlmRecipeExtractor } from "../src/llm/recipe-extractor.js";
 import type { Transcriber } from "../src/transcription/types.js";
 
@@ -246,9 +249,28 @@ describe("VideoRecipeExtractor", () => {
 });
 
 describe("Hono HTTP API", () => {
+  const queuesToClose: LocalExtractionJobQueue[] = [];
+
+  afterEach(async () => {
+    while (queuesToClose.length > 0) {
+      const queue = queuesToClose.pop();
+      if (queue) {
+        await queue.close();
+      }
+    }
+  });
+
   function buildTestApp(service: RecipeExtractionService) {
-    return createApp({
+    const queue = new LocalExtractionJobQueue({
+      store: new SqliteJobQueueStore({ dbPath: ":memory:" }),
       service,
+      concurrency: { text: 2, webpage: 4, video: 1 },
+      maxQueueSize: 50,
+    });
+    queuesToClose.push(queue);
+
+    return createApp({
+      jobQueue: queue,
       healthInfo: {
         llmProvider: "mock",
         llmModel: "mock-model",
@@ -258,7 +280,24 @@ describe("Hono HTTP API", () => {
     });
   }
 
-  it("responds on GET /health", async () => {
+  async function waitForTerminalJob(
+    app: ReturnType<typeof createApp>,
+    jobId: string,
+  ): Promise<JobSnapshot> {
+    const deadline = Date.now() + 3000;
+    while (Date.now() < deadline) {
+      const res = await app.request(`/jobs/${jobId}`);
+      expect(res.status).toBe(200);
+      const job = (await res.json()) as JobSnapshot;
+      if (job.status === "completed" || job.status === "failed" || job.status === "cancelled") {
+        return job;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    throw new Error(`Timed out waiting for job "${jobId}" to finish.`);
+  }
+
+  it("responds on GET /health with live job queue stats", async () => {
     const llm = new LlmRecipeExtractor(createMockLlm(() => ({ hasRecipe: false, isComplete: false })));
     const service = new RecipeExtractionService(
       new WebpageRecipeExtractor(llm, { timeoutMs: 1000, maxBytes: 1024 }),
@@ -278,10 +317,19 @@ describe("Hono HTTP API", () => {
       status: "ok",
       llm: { provider: "mock", model: "mock-model" },
       transcription: { provider: "mock-whisper" },
+      jobs: {
+        backend: "sqlite",
+        concurrency: { text: 2, webpage: 4, video: 1 },
+        maxQueueSize: 50,
+        queued: { text: 0, webpage: 0, video: 0 },
+        running: { text: 0, webpage: 0, video: 0 },
+        totalQueued: 0,
+        totalRunning: 0,
+      },
     });
   });
 
-  it("extracts plain text on POST /extract/text and returns application/ld+json", async () => {
+  it("queues plain text on POST /jobs/extract/text and resolves via GET /jobs/:id", async () => {
     const llm = new LlmRecipeExtractor(
       createMockLlm(() => ({
         hasRecipe: true,
@@ -304,22 +352,29 @@ describe("Hono HTTP API", () => {
     );
     const app = buildTestApp(service);
 
-    const res = await app.request("/extract/text", {
+    const res = await app.request("/jobs/extract/text", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ text: "2 slices bread, 1 tbsp butter. Toast bread and spread butter." }),
     });
 
-    expect(res.status).toBe(200);
-    expect(res.headers.get("content-type")).toContain("application/ld+json");
-    expect(res.headers.get("x-extraction-method")).toBe("text-llm");
-    const json = await res.json();
-    expect(json["@context"]).toBe("https://schema.org");
-    expect(json["@type"]).toBe("Recipe");
-    expect(json.name).toBe("Toast with Butter");
+    expect(res.status).toBe(202);
+    const accepted = (await res.json()) as JobSnapshot;
+    expect(res.headers.get("location")).toBe(`/jobs/${accepted.id}`);
+    expect(accepted.lane).toBe("text");
+    expect(accepted.statusUrl).toBe(`/jobs/${accepted.id}`);
+    expect(accepted.eventsUrl).toBe(`/jobs/${accepted.id}/events`);
+
+    const completed = await waitForTerminalJob(app, accepted.id);
+    expect(completed.status).toBe("completed");
+    expect(completed.stage).toBe("completed");
+    expect(completed.result?.method).toBe("text-llm");
+    expect(completed.result?.recipe["@context"]).toBe("https://schema.org");
+    expect(completed.result?.recipe["@type"]).toBe("Recipe");
+    expect(completed.result?.recipe.name).toBe("Toast with Butter");
   });
 
-  it("extracts a URL on POST /extract/url and returns application/ld+json with provenance headers", async () => {
+  it("queues a URL on POST /jobs/extract/url and resolves with provenance fields", async () => {
     const extractFromUrl = vi.fn(async () => ({
       recipe: {
         "@context": "https://schema.org" as const,
@@ -332,27 +387,34 @@ describe("Hono HTTP API", () => {
       sourceUrl: "https://example.com/gugelhupf",
     }));
     const service = {
+      getCachedUrl: vi.fn(async () => undefined),
       extractFromUrl,
       extractFromText: vi.fn(),
     } as unknown as RecipeExtractionService;
 
     const app = buildTestApp(service);
-    const res = await app.request("/extract/url", {
+    const res = await app.request("/jobs/extract/url", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ url: "https://example.com/gugelhupf", language: "de" }),
     });
 
-    expect(res.status).toBe(200);
-    expect(res.headers.get("content-type")).toContain("application/ld+json");
-    expect(res.headers.get("x-extraction-method")).toBe("json-ld");
-    expect(res.headers.get("x-source-url")).toBe("https://example.com/gugelhupf");
-    expect(extractFromUrl).toHaveBeenCalledWith("https://example.com/gugelhupf", { language: "de" });
-    const json = await res.json();
-    expect(json.name).toBe("Gugelhupf");
+    expect(res.status).toBe(202);
+    const accepted = (await res.json()) as JobSnapshot;
+    expect(accepted.lane).toBe("webpage");
+
+    const completed = await waitForTerminalJob(app, accepted.id);
+    expect(completed.status).toBe("completed");
+    expect(completed.result?.method).toBe("json-ld");
+    expect(completed.result?.sourceUrl).toBe("https://example.com/gugelhupf");
+    expect(completed.result?.recipe.name).toBe("Gugelhupf");
+    expect(extractFromUrl).toHaveBeenCalledWith(
+      "https://example.com/gugelhupf",
+      expect.objectContaining({ language: "de" }),
+    );
   });
 
-  it("validates POST /extract/url and POST /extract/text schemas strictly", async () => {
+  it("removes synchronous /extract/url and /extract/text routes", async () => {
     const llm = new LlmRecipeExtractor(createMockLlm(() => ({ hasRecipe: false, isComplete: false })));
     const service = new RecipeExtractionService(
       new WebpageRecipeExtractor(llm, { timeoutMs: 1000, maxBytes: 1024 }),
@@ -365,7 +427,35 @@ describe("Hono HTTP API", () => {
     );
     const app = buildTestApp(service);
 
-    const missingUrl = await app.request("/extract/url", {
+    const urlRes = await app.request("/extract/url", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url: "https://example.com/cake" }),
+    });
+    expect(urlRes.status).toBe(404);
+
+    const textRes = await app.request("/extract/text", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: "200g flour" }),
+    });
+    expect(textRes.status).toBe(404);
+  });
+
+  it("validates POST /jobs/extract/url and POST /jobs/extract/text schemas strictly", async () => {
+    const llm = new LlmRecipeExtractor(createMockLlm(() => ({ hasRecipe: false, isComplete: false })));
+    const service = new RecipeExtractionService(
+      new WebpageRecipeExtractor(llm, { timeoutMs: 1000, maxBytes: 1024 }),
+      new VideoRecipeExtractor(
+        { fetchMetadata: vi.fn(), downloadSubtitles: vi.fn(), downloadAudio: vi.fn() },
+        { name: "mock", transcribe: vi.fn() },
+        llm,
+      ),
+      llm,
+    );
+    const app = buildTestApp(service);
+
+    const missingUrl = await app.request("/jobs/extract/url", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({}),
@@ -375,21 +465,21 @@ describe("Hono HTTP API", () => {
     expect(missingUrlJson.error.code).toBe("INVALID_REQUEST");
     expect(missingUrlJson.error.details.issues[0].path).toBe("url");
 
-    const textOnUrlEndpoint = await app.request("/extract/url", {
+    const textOnUrlEndpoint = await app.request("/jobs/extract/url", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ url: "https://example.com", text: "unexpected" }),
     });
     expect(textOnUrlEndpoint.status).toBe(400);
 
-    const missingText = await app.request("/extract/text", {
+    const missingText = await app.request("/jobs/extract/text", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ text: "   " }),
     });
     expect(missingText.status).toBe(400);
 
-    const urlOnTextEndpoint = await app.request("/extract/text", {
+    const urlOnTextEndpoint = await app.request("/jobs/extract/text", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ text: "flour", url: "https://example.com" }),
@@ -397,8 +487,9 @@ describe("Hono HTTP API", () => {
     expect(urlOnTextEndpoint.status).toBe(400);
   });
 
-  it("maps AppError subclasses cleanly to structured JSON error responses", async () => {
+  it("records AppError failures cleanly on the job resource", async () => {
     const service = {
+      getCachedUrl: vi.fn(async () => undefined),
       extractFromUrl: vi.fn(async () => {
         throw new AppError("FETCH_BLOCKED", "Blocked by anti-bot challenge.", 502);
       }),
@@ -406,18 +497,22 @@ describe("Hono HTTP API", () => {
     } as unknown as RecipeExtractionService;
 
     const app = buildTestApp(service);
-    const res = await app.request("/extract/url", {
+    const res = await app.request("/jobs/extract/url", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ url: "https://example.com/blocked" }),
     });
 
-    expect(res.status).toBe(502);
-    expect(await res.json()).toEqual({
-      error: {
-        code: "FETCH_BLOCKED",
-        message: "Blocked by anti-bot challenge.",
-      },
+    expect(res.status).toBe(202);
+    const accepted = (await res.json()) as JobSnapshot;
+
+    const failed = await waitForTerminalJob(app, accepted.id);
+    expect(failed.status).toBe("failed");
+    expect(failed.stage).toBe("failed");
+    expect(failed.error).toEqual({
+      code: "FETCH_BLOCKED",
+      message: "Blocked by anti-bot challenge.",
+      status: 502,
     });
   });
 });

@@ -1,5 +1,6 @@
 export interface TranscribeOptions {
   language?: string;
+  signal?: AbortSignal;
 }
 
 export interface Transcriber {

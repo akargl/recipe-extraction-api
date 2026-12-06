@@ -12,6 +12,19 @@ export const EXTRACTION_METHODS = [
 
 export type ExtractionMethod = (typeof EXTRACTION_METHODS)[number];
 
+export const EXTRACTION_STAGES = [
+  "fetching_page",
+  "fetching_metadata",
+  "downloading_subtitles",
+  "downloading_audio",
+  "transcribing_audio",
+  "extracting_recipe",
+] as const;
+
+export type ExtractionStage = (typeof EXTRACTION_STAGES)[number];
+
+export type StageCallback = (stage: ExtractionStage, detail?: string) => void;
+
 export type CacheStatus = "hit" | "miss" | "bypass";
 
 export interface ExtractionResult {

@@ -53,6 +53,34 @@ const envSchema = z.object({
   CACHE_ENABLED: booleanStringSchema.default("true"),
   CACHE_DB_PATH: z.string().min(1).default("./data/recipe-cache.sqlite"),
   CACHE_TTL_MS: z.coerce.number().int().min(0).default(0),
+
+  JOBS_DB_PATH: z.string().min(1).default("./data/recipe-jobs.sqlite"),
+  JOBS_CONCURRENCY_TEXT: z.coerce.number().int().min(1).max(64).default(2),
+  JOBS_CONCURRENCY_WEBPAGE: z.coerce.number().int().min(1).max(64).default(4),
+  JOBS_CONCURRENCY_VIDEO: z.coerce.number().int().min(1).max(64).default(1),
+  JOBS_MAX_QUEUE_SIZE: z.coerce.number().int().min(1).max(10_000).default(100),
+  JOBS_MAX_QUEUE_SIZE_TEXT: z.coerce.number().int().min(0).max(10_000).default(0),
+  JOBS_MAX_QUEUE_SIZE_WEBPAGE: z.coerce.number().int().min(0).max(10_000).default(0),
+  JOBS_MAX_QUEUE_SIZE_VIDEO: z.coerce.number().int().min(0).max(10_000).default(0),
+  JOBS_RETENTION_MS: z.coerce.number().int().min(0).default(24 * 60 * 60 * 1000),
+  JOBS_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(10).default(2),
+  JOBS_RETRY_AFTER_SECONDS: z.coerce.number().int().min(1).max(3600).default(5),
+  JOBS_SSE_HEARTBEAT_MS: z.coerce.number().int().min(1_000).max(300_000).default(15_000),
+}).superRefine((data, ctx) => {
+  const laneCaps: Array<[string, number]> = [
+    ["JOBS_MAX_QUEUE_SIZE_TEXT", data.JOBS_MAX_QUEUE_SIZE_TEXT],
+    ["JOBS_MAX_QUEUE_SIZE_WEBPAGE", data.JOBS_MAX_QUEUE_SIZE_WEBPAGE],
+    ["JOBS_MAX_QUEUE_SIZE_VIDEO", data.JOBS_MAX_QUEUE_SIZE_VIDEO],
+  ];
+  for (const [key, limit] of laneCaps) {
+    if (limit > data.JOBS_MAX_QUEUE_SIZE) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: [key],
+        message: `${key} (${limit}) cannot exceed JOBS_MAX_QUEUE_SIZE (${data.JOBS_MAX_QUEUE_SIZE}).`,
+      });
+    }
+  }
 });
 
 export interface AppConfig {
@@ -112,6 +140,24 @@ export interface AppConfig {
     enabled: boolean;
     dbPath: string;
     ttlMs: number;
+  };
+  jobs: {
+    dbPath: string;
+    concurrency: {
+      text: number;
+      webpage: number;
+      video: number;
+    };
+    maxQueueSize: number;
+    maxQueueSizePerLane?: {
+      text?: number;
+      webpage?: number;
+      video?: number;
+    };
+    retentionMs: number;
+    maxAttempts: number;
+    retryAfterSeconds: number;
+    sseHeartbeatMs: number;
   };
 }
 
@@ -207,6 +253,34 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       enabled: data.CACHE_ENABLED,
       dbPath: data.CACHE_DB_PATH === ":memory:" ? ":memory:" : resolve(data.CACHE_DB_PATH),
       ttlMs: data.CACHE_TTL_MS,
+    },
+    jobs: {
+      dbPath: data.JOBS_DB_PATH === ":memory:" ? ":memory:" : resolve(data.JOBS_DB_PATH),
+      concurrency: {
+        text: data.JOBS_CONCURRENCY_TEXT,
+        webpage: data.JOBS_CONCURRENCY_WEBPAGE,
+        video: data.JOBS_CONCURRENCY_VIDEO,
+      },
+      maxQueueSize: data.JOBS_MAX_QUEUE_SIZE,
+      ...(data.JOBS_MAX_QUEUE_SIZE_TEXT > 0 ||
+      data.JOBS_MAX_QUEUE_SIZE_WEBPAGE > 0 ||
+      data.JOBS_MAX_QUEUE_SIZE_VIDEO > 0
+        ? {
+            maxQueueSizePerLane: {
+              ...(data.JOBS_MAX_QUEUE_SIZE_TEXT > 0 ? { text: data.JOBS_MAX_QUEUE_SIZE_TEXT } : {}),
+              ...(data.JOBS_MAX_QUEUE_SIZE_WEBPAGE > 0
+                ? { webpage: data.JOBS_MAX_QUEUE_SIZE_WEBPAGE }
+                : {}),
+              ...(data.JOBS_MAX_QUEUE_SIZE_VIDEO > 0
+                ? { video: data.JOBS_MAX_QUEUE_SIZE_VIDEO }
+                : {}),
+            },
+          }
+        : {}),
+      retentionMs: data.JOBS_RETENTION_MS,
+      maxAttempts: data.JOBS_MAX_ATTEMPTS,
+      retryAfterSeconds: data.JOBS_RETRY_AFTER_SECONDS,
+      sseHeartbeatMs: data.JOBS_SSE_HEARTBEAT_MS,
     },
   };
 

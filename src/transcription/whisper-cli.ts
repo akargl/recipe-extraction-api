@@ -35,6 +35,7 @@ export class WhisperCliTranscriber implements Transcriber {
       const outPrefix = join(workDir, "transcript");
 
       // whisper.cpp performs best on 16kHz mono 16-bit PCM WAV.
+      options?.signal?.throwIfAborted();
       const ffResult = await runCommand(
         this.config.ffmpegPath,
         [
@@ -52,7 +53,10 @@ export class WhisperCliTranscriber implements Transcriber {
           "pcm_s16le",
           wavPath,
         ],
-        { timeoutMs: Math.min(this.config.timeoutMs, 120_000) },
+        {
+          timeoutMs: Math.min(this.config.timeoutMs, 120_000),
+          ...(options?.signal !== undefined ? { signal: options.signal } : {}),
+        },
       );
 
       if (ffResult.exitCode !== 0) {
@@ -80,8 +84,10 @@ export class WhisperCliTranscriber implements Transcriber {
         outPrefix,
       ];
 
+      options?.signal?.throwIfAborted();
       const whisperResult = await runCommand(this.config.binaryPath, whisperArgs, {
         timeoutMs: this.config.timeoutMs,
+        ...(options?.signal !== undefined ? { signal: options.signal } : {}),
       });
 
       if (whisperResult.exitCode !== 0) {
@@ -103,6 +109,7 @@ export class WhisperCliTranscriber implements Transcriber {
         .replace(/\n{3,}/g, "\n\n")
         .trim();
     } catch (err) {
+      if (options?.signal?.aborted) throw err;
       if (err instanceof AppError) throw err;
       throw new AppError(
         "TRANSCRIPTION_FAILED",

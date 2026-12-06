@@ -17,11 +17,14 @@ const server = serve(
     const cacheStatus = deps.healthInfo.cache?.enabled
       ? `${deps.healthInfo.cache.backend}:${config.cache.dbPath}`
       : "disabled";
+    const { text, webpage, video } = config.jobs.concurrency;
     console.log(
       `Recipe Extraction API listening on http://${info.address}:${info.port} ` +
         `(llm=${deps.healthInfo.llmProvider}:${deps.healthInfo.llmModel}, ` +
         `transcription=${deps.healthInfo.transcriptionProvider}, ` +
-        `cache=${cacheStatus})`,
+        `cache=${cacheStatus}, ` +
+        `jobs=${deps.jobQueue.backend}:${config.jobs.dbPath} ` +
+        `[text=${text}, webpage=${webpage}, video=${video}, maxQueue=${config.jobs.maxQueueSize}])`,
     );
   },
 );
@@ -30,10 +33,33 @@ let shuttingDown = false;
 function shutdown(): void {
   if (shuttingDown) return;
   shuttingDown = true;
-  server.close(() => {
-    void Promise.resolve(deps.close?.()).finally(() => {
-      process.exit(0);
-    });
+
+  const forceExitTimer = setTimeout(() => {
+    console.error("Graceful shutdown timed out; forcing exit.");
+    process.exit(1);
+  }, 30_000);
+  forceExitTimer.unref();
+
+  const serverClosed = new Promise<void>((resolve) => {
+    server.close(() => resolve());
+  });
+
+  // Close the job queue & notify open SSE streams immediately so server.close() does not hang.
+  const depsClosed = Promise.resolve(deps.close?.()).catch((err) => {
+    console.error("Error while closing application dependencies:", err);
+  });
+
+  const closeConnectionsTimer = setTimeout(() => {
+    if ("closeAllConnections" in server && typeof server.closeAllConnections === "function") {
+      server.closeAllConnections();
+    }
+  }, 2_000);
+  closeConnectionsTimer.unref();
+
+  void Promise.all([depsClosed, serverClosed]).finally(() => {
+    clearTimeout(closeConnectionsTimer);
+    clearTimeout(forceExitTimer);
+    process.exit(0);
   });
 }
 

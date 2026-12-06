@@ -14,6 +14,9 @@ import { VideoRecipeExtractor } from "../src/extractors/video.js";
 import { WebpageRecipeExtractor } from "../src/extractors/webpage.js";
 import type { MediaDownloader, VideoMetadata } from "../src/extractors/ytdlp.js";
 import { LlmRecipeExtractor } from "../src/llm/recipe-extractor.js";
+import { LocalExtractionJobQueue } from "../src/jobs/local-job-queue.js";
+import { SqliteJobQueueStore } from "../src/jobs/sqlite-job-store.js";
+import type { JobSnapshot } from "../src/jobs/types.js";
 import type { Transcriber } from "../src/transcription/types.js";
 
 const tempDirs: string[] = [];
@@ -383,8 +386,26 @@ describe("RecipeExtractionService caching", () => {
 });
 
 describe("HTTP API cache controls & config", () => {
-  it("supports skipCache in request body, Cache-Control: no-cache header, and returns X-Cache", async () => {
+  async function waitForJob(
+    app: ReturnType<typeof createApp>,
+    jobId: string,
+  ): Promise<JobSnapshot> {
+    const deadline = Date.now() + 3000;
+    while (Date.now() < deadline) {
+      const res = await app.request(`/jobs/${jobId}`);
+      expect(res.status).toBe(200);
+      const job = (await res.json()) as JobSnapshot;
+      if (job.status === "completed" || job.status === "failed" || job.status === "cancelled") {
+        return job;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    throw new Error(`Timed out waiting for job "${jobId}"`);
+  }
+
+  it("returns 200 immediately on cache hit without queueing and supports skipCache / Cache-Control", async () => {
     const cache = new SqliteRecipeCache({ dbPath: ":memory:" });
+    let jobQueue: LocalExtractionJobQueue | undefined;
     try {
       let count = 0;
       const fetcher = vi.fn(async (url: URL) => {
@@ -418,8 +439,15 @@ describe("HTTP API cache controls & config", () => {
         cache,
       );
 
-      const app = createApp({
+      jobQueue = new LocalExtractionJobQueue({
+        store: new SqliteJobQueueStore({ dbPath: ":memory:" }),
         service,
+        concurrency: { text: 2, webpage: 4, video: 1 },
+        maxQueueSize: 50,
+      });
+
+      const app = createApp({
+        jobQueue,
         healthInfo: {
           llmProvider: "mock",
           llmModel: "mock-model",
@@ -434,40 +462,51 @@ describe("HTTP API cache controls & config", () => {
       expect(healthRes.status).toBe(200);
       expect((await healthRes.json()).cache).toEqual({ enabled: true, backend: "sqlite" });
 
-      // 1. Cache MISS
-      const res1 = await app.request("/extract/url", {
+      // 1. Cache MISS -> 202 Accepted, then completes with cacheStatus "miss"
+      const res1 = await app.request("/jobs/extract/url", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ url: "https://example.com/pancakes" }),
       });
-      expect(res1.status).toBe(200);
-      expect(res1.headers.get("x-cache")).toBe("MISS");
-      expect((await res1.json()).name).toBe("Pancakes #1");
+      expect(res1.status).toBe(202);
+      const accepted1 = (await res1.json()) as JobSnapshot;
+      const done1 = await waitForJob(app, accepted1.id);
+      expect(done1.status).toBe("completed");
+      expect(done1.result?.cacheStatus).toBe("miss");
+      expect(done1.result?.recipe.name).toBe("Pancakes #1");
 
-      // 2. Cache HIT
-      const res2 = await app.request("/extract/url", {
+      // 2. Cache HIT -> immediate 200 OK without queuing!
+      const res2 = await app.request("/jobs/extract/url", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ url: "https://example.com/pancakes?utm_source=email" }),
       });
       expect(res2.status).toBe(200);
       expect(res2.headers.get("x-cache")).toBe("HIT");
-      expect((await res2.json()).name).toBe("Pancakes #1");
+      expect(res2.headers.get("x-extraction-method")).toBe("json-ld");
+      expect(res2.headers.get("location")).toBeNull();
+      const body2 = await res2.json();
+      expect(body2.status).toBe("completed");
+      expect(body2.id).toBeUndefined();
+      expect(body2.result.cacheStatus).toBe("hit");
+      expect(body2.result.recipe.name).toBe("Pancakes #1");
       expect(fetcher).toHaveBeenCalledTimes(1);
 
-      // 3. Explicit skipCache: true -> BYPASS and refresh
-      const res3 = await app.request("/extract/url", {
+      // 3. Explicit skipCache: true -> 202 Accepted (BYPASS) and refreshes cache
+      const res3 = await app.request("/jobs/extract/url", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ url: "https://example.com/pancakes", skipCache: true }),
       });
-      expect(res3.status).toBe(200);
-      expect(res3.headers.get("x-cache")).toBe("BYPASS");
-      expect((await res3.json()).name).toBe("Pancakes #2");
+      expect(res3.status).toBe(202);
+      const accepted3 = (await res3.json()) as JobSnapshot;
+      const done3 = await waitForJob(app, accepted3.id);
+      expect(done3.result?.cacheStatus).toBe("bypass");
+      expect(done3.result?.recipe.name).toBe("Pancakes #2");
       expect(fetcher).toHaveBeenCalledTimes(2);
 
-      // 4. Cache-Control: no-cache header -> BYPASS and refresh
-      const res4 = await app.request("/extract/url", {
+      // 4. Cache-Control: no-cache header -> 202 Accepted (BYPASS) and refreshes cache
+      const res4 = await app.request("/jobs/extract/url", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -475,13 +514,15 @@ describe("HTTP API cache controls & config", () => {
         },
         body: JSON.stringify({ url: "https://example.com/pancakes" }),
       });
-      expect(res4.status).toBe(200);
-      expect(res4.headers.get("x-cache")).toBe("BYPASS");
-      expect((await res4.json()).name).toBe("Pancakes #3");
+      expect(res4.status).toBe(202);
+      const accepted4 = (await res4.json()) as JobSnapshot;
+      const done4 = await waitForJob(app, accepted4.id);
+      expect(done4.result?.cacheStatus).toBe("bypass");
+      expect(done4.result?.recipe.name).toBe("Pancakes #3");
       expect(fetcher).toHaveBeenCalledTimes(3);
 
-      // 5. Explicit skipCache: false overrides Cache-Control header and returns cached #3
-      const res5 = await app.request("/extract/url", {
+      // 5. Explicit skipCache: false overrides Cache-Control header and returns cached #3 immediately
+      const res5 = await app.request("/jobs/extract/url", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -491,17 +532,18 @@ describe("HTTP API cache controls & config", () => {
       });
       expect(res5.status).toBe(200);
       expect(res5.headers.get("x-cache")).toBe("HIT");
-      expect((await res5.json()).name).toBe("Pancakes #3");
+      expect((await res5.json()).result.recipe.name).toBe("Pancakes #3");
       expect(fetcher).toHaveBeenCalledTimes(3);
 
       // 6. Invalid skipCache value returns 400
-      const invalidRes = await app.request("/extract/url", {
+      const invalidRes = await app.request("/jobs/extract/url", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ url: "https://example.com/pancakes", skipCache: "yes" }),
       });
       expect(invalidRes.status).toBe(400);
     } finally {
+      await jobQueue?.close();
       cache.close();
     }
   });

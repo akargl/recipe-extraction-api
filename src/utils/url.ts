@@ -183,9 +183,9 @@ export function isPrivateIp(address: string): boolean {
 }
 
 /**
- * Ensures the target URL does not resolve to loopback, link-local, or private network addresses.
+ * Synchronous SSRF pre-check rejecting local hostnames and non-public literal IP addresses.
  */
-export async function assertPublicUrl(url: URL): Promise<void> {
+export function assertPublicHostnameOrIp(url: URL): void {
   const hostname = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
   if (
     hostname === "localhost" ||
@@ -196,10 +196,19 @@ export async function assertPublicUrl(url: URL): Promise<void> {
     throw new AppError("INVALID_URL", "Private or local network URLs are not allowed.", 400);
   }
 
+  if (isIP(hostname) !== 0 && isPrivateIp(hostname)) {
+    throw new AppError("INVALID_URL", "Private or local network IP addresses are not allowed.", 400);
+  }
+}
+
+/**
+ * Ensures the target URL does not resolve to loopback, link-local, or private network addresses.
+ */
+export async function assertPublicUrl(url: URL): Promise<void> {
+  assertPublicHostnameOrIp(url);
+
+  const hostname = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
   if (isIP(hostname) !== 0) {
-    if (isPrivateIp(hostname)) {
-      throw new AppError("INVALID_URL", "Private or local network IP addresses are not allowed.", 400);
-    }
     return;
   }
 

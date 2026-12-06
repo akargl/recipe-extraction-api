@@ -5,6 +5,7 @@ export interface FetchHtmlOptions {
   timeoutMs: number;
   maxBytes: number;
   maxRedirects?: number;
+  signal?: AbortSignal;
 }
 
 export interface FetchedPage {
@@ -94,7 +95,14 @@ export async function fetchHtmlPage(
   let currentUrl = initialUrl;
 
   for (let redirects = 0; redirects <= maxRedirects; redirects++) {
+    options.signal?.throwIfAborted();
     await assertPublicUrl(currentUrl);
+
+    const timeoutSignal = AbortSignal.timeout(options.timeoutMs);
+    const requestSignal =
+      options.signal !== undefined
+        ? AbortSignal.any([timeoutSignal, options.signal])
+        : timeoutSignal;
 
     let response: Response;
     try {
@@ -102,9 +110,12 @@ export async function fetchHtmlPage(
         method: "GET",
         headers: BROWSER_HEADERS,
         redirect: "manual",
-        signal: AbortSignal.timeout(options.timeoutMs),
+        signal: requestSignal,
       });
     } catch (err) {
+      if (options.signal?.aborted) {
+        throw err;
+      }
       const message =
         err instanceof Error && err.name === "TimeoutError"
           ? `Fetching "${currentUrl.href}" timed out after ${options.timeoutMs}ms.`

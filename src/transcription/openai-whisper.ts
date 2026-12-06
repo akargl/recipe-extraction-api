@@ -44,15 +44,25 @@ export class OpenAiWhisperTranscriber implements Transcriber {
       headers.Authorization = `Bearer ${this.config.apiKey}`;
     }
 
+    options?.signal?.throwIfAborted();
+    const timeoutSignal = AbortSignal.timeout(this.config.timeoutMs);
+    const requestSignal =
+      options?.signal !== undefined
+        ? AbortSignal.any([timeoutSignal, options.signal])
+        : timeoutSignal;
+
     let response: Response;
     try {
       response = await fetch(`${this.config.baseUrl}/audio/transcriptions`, {
         method: "POST",
         headers,
         body: form,
-        signal: AbortSignal.timeout(this.config.timeoutMs),
+        signal: requestSignal,
       });
     } catch (err) {
+      if (options?.signal?.aborted) {
+        throw err;
+      }
       throw new AppError(
         "TRANSCRIPTION_FAILED",
         `Failed to reach transcription API at "${this.config.baseUrl}".`,
