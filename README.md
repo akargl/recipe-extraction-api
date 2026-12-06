@@ -38,6 +38,15 @@ pnpm dev
 pnpm build && pnpm start
 ```
 
+## Authentication & Job Ownership
+
+All `/jobs/*` endpoints support API key authentication (`GET /health` remains public):
+- Configure `API_KEYS` as comma-separated `<keyId>:<secret>` pairs (secrets must be at least 16 characters and cannot contain `,`; surrounding whitespace is trimmed). When `API_KEYS` is set, authentication is enabled automatically (or enforce fail-closed startup with `AUTH_ENABLED=true`).
+- Send the key via `Authorization: Bearer <secret>` or `X-API-Key: <secret>`.
+- Optionally forward `X-User-Id: <end-user-id>` from your trusted backend to scope jobs and URL deduplication per end-user (`owner_id` = `key:<keyId>:user:<userId>`). Key holders are trusted to assert any `X-User-Id` (and when auth is disabled, `X-User-Id` is advisory only).
+- `GET /jobs/:id`, `GET /jobs/:id/events`, and `DELETE /jobs/:id` enforce ownership and return `404 JOB_NOT_FOUND` for jobs belonging to another API key or `X-User-Id` (callers must forward the same `X-User-Id` used when submitting the job).
+- Extracted public URL recipes stored in `recipe_cache` are shared across owners; plain-text extractions are never cached.
+
 ## Endpoints
 
 ### `GET /health`
@@ -72,7 +81,7 @@ Responses:
     }
   }
   ```
-- **`202 Accepted` (queued / deduplicated):** Returns a job snapshot with `Location: /jobs/<id>`, `statusUrl`, and `eventsUrl`. Concurrent submissions of equivalent URLs (when not bypassing cache) coalesce onto the active job (`X-Job-Deduplicated: true`); note that cancelling a shared job cancels it for all callers referencing that ID (use `skipCache: true` for an isolated run).
+- **`202 Accepted` (queued / deduplicated):** Returns a job snapshot with `Location: /jobs/<id>`, `statusUrl`, and `eventsUrl`. Concurrent submissions of equivalent URLs by the same owner (API key + optional `X-User-Id`) coalesce onto that owner's active job (`X-Job-Deduplicated: true`); different API keys or `X-User-Id` values receive isolated job IDs so one user cannot read or cancel another's job.
 - **`503 Service Unavailable` (`QUEUE_FULL`):** Returned with a `Retry-After` header when global or per-lane queue backpressure limits are reached.
 
 ### `POST /jobs/extract/text`
@@ -102,4 +111,5 @@ See [`.env.example`](./.env.example). LLM provider handling uses the [Vercel AI 
 - `LLM_PROVIDER`: `ollama` (default, e.g. `qwen3.5:latest` or `gemma4:latest`), `openai` (any OpenAI-compatible endpoint: OpenAI, OpenRouter, Groq, Gemini, etc.), or `anthropic`.
 - `TRANSCRIPTION_PROVIDER`: `whisper-cli` (local `whisper.cpp`, default) or `openai` (OpenAI Whisper, Groq Whisper, or local `whisper-server`).
 - `CACHE_ENABLED`, `CACHE_DB_PATH`, `CACHE_TTL_MS`: persistent SQLite URL → recipe cache (`./data/recipe-cache.sqlite` by default, no expiration unless `CACHE_TTL_MS > 0`).
+- `AUTH_ENABLED`, `API_KEYS`: optional API key authentication (`<keyId>:<secret>` comma-separated list) protecting `/jobs/*` with per-key and optional `X-User-Id` job isolation.
 - `JOBS_DB_PATH`, `JOBS_CONCURRENCY_TEXT`, `JOBS_CONCURRENCY_WEBPAGE`, `JOBS_CONCURRENCY_VIDEO`, `JOBS_MAX_QUEUE_SIZE`, `JOBS_MAX_QUEUE_SIZE_{TEXT,WEBPAGE,VIDEO}`, `JOBS_RETENTION_MS`, `JOBS_MAX_ATTEMPTS`, `JOBS_RETRY_AFTER_SECONDS`, `JOBS_SSE_HEARTBEAT_MS`: single-process SQLite-backed persistent job queue (behind async-capable `ExtractionJobQueue` / `JobQueueStore` interfaces for swapping to external brokers like BullMQ/Redis or pg-boss) with independent per-lane concurrency and backpressure.

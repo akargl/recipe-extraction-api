@@ -32,6 +32,7 @@ export interface SqliteJobQueueStoreOptions {
 interface RawJobRow {
   seq: number;
   id: string;
+  owner_id: string;
   lane: string;
   status: string;
   stage: string;
@@ -59,6 +60,7 @@ function parseJobRow(row: RawJobRow): ExtractionJob {
 
   const job: ExtractionJob = {
     id: row.id,
+    ownerId: row.owner_id,
     lane,
     status,
     stage,
@@ -97,6 +99,7 @@ function emptyLaneCounts(): Record<JobLane, number> {
 const JOB_COLUMNS = `
   seq,
   id,
+  owner_id,
   lane,
   status,
   stage,
@@ -153,39 +156,64 @@ export class SqliteJobQueueStore implements JobQueueStore {
     this.db.exec("PRAGMA synchronous = NORMAL;");
     this.db.exec("PRAGMA busy_timeout = 5000;");
 
-    this.db.exec(`
-      CREATE TABLE IF NOT EXISTS extraction_jobs (
-        seq INTEGER PRIMARY KEY AUTOINCREMENT,
-        id TEXT NOT NULL UNIQUE,
-        lane TEXT NOT NULL,
-        status TEXT NOT NULL,
-        stage TEXT NOT NULL,
-        stage_detail TEXT,
-        input_json TEXT NOT NULL,
-        dedupe_key TEXT,
-        attempts INTEGER NOT NULL DEFAULT 0,
-        created_at INTEGER NOT NULL,
-        updated_at INTEGER NOT NULL,
-        started_at INTEGER,
-        completed_at INTEGER,
-        result_json TEXT,
-        error_json TEXT
-      ) STRICT;
+    this.withTransaction(() => {
+      this.db.exec(`
+        CREATE TABLE IF NOT EXISTS extraction_jobs (
+          seq INTEGER PRIMARY KEY AUTOINCREMENT,
+          id TEXT NOT NULL UNIQUE,
+          owner_id TEXT NOT NULL,
+          lane TEXT NOT NULL,
+          status TEXT NOT NULL,
+          stage TEXT NOT NULL,
+          stage_detail TEXT,
+          input_json TEXT NOT NULL,
+          dedupe_key TEXT,
+          attempts INTEGER NOT NULL DEFAULT 0,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL,
+          started_at INTEGER,
+          completed_at INTEGER,
+          result_json TEXT,
+          error_json TEXT
+        ) STRICT;
+      `);
 
-      CREATE INDEX IF NOT EXISTS idx_extraction_jobs_lane_status_seq
-        ON extraction_jobs (lane, status, seq);
+      // Atomic migration for SQLite job databases created before owner_id was introduced.
+      const existingColumns = this.db.prepare("PRAGMA table_info(extraction_jobs)").all() as Array<{
+        name?: string;
+      }>;
+      if (!existingColumns.some((col) => col.name === "owner_id")) {
+        this.db.exec("ALTER TABLE extraction_jobs ADD COLUMN owner_id TEXT NOT NULL DEFAULT 'anon';");
+        this.db.exec(`
+          UPDATE extraction_jobs
+          SET dedupe_key = 'anon::' || dedupe_key
+          WHERE owner_id = 'anon'
+            AND dedupe_key IS NOT NULL
+            AND dedupe_key NOT LIKE 'anon::%';
+        `);
+      }
 
-      CREATE INDEX IF NOT EXISTS idx_extraction_jobs_status_seq
-        ON extraction_jobs (status, seq);
+      this.db.exec(`
+        DROP INDEX IF EXISTS idx_extraction_jobs_dedupe_active;
 
-      CREATE INDEX IF NOT EXISTS idx_extraction_jobs_dedupe_active
-        ON extraction_jobs (dedupe_key)
-        WHERE dedupe_key IS NOT NULL AND status IN ('queued', 'running');
+        CREATE INDEX IF NOT EXISTS idx_extraction_jobs_owner_id
+          ON extraction_jobs (owner_id, id);
 
-      CREATE INDEX IF NOT EXISTS idx_extraction_jobs_completed_at
-        ON extraction_jobs (completed_at)
-        WHERE completed_at IS NOT NULL;
-    `);
+        CREATE INDEX IF NOT EXISTS idx_extraction_jobs_lane_status_seq
+          ON extraction_jobs (lane, status, seq);
+
+        CREATE INDEX IF NOT EXISTS idx_extraction_jobs_status_seq
+          ON extraction_jobs (status, seq);
+
+        CREATE INDEX IF NOT EXISTS idx_extraction_jobs_owner_dedupe_active
+          ON extraction_jobs (owner_id, dedupe_key)
+          WHERE dedupe_key IS NOT NULL AND status IN ('queued', 'running');
+
+        CREATE INDEX IF NOT EXISTS idx_extraction_jobs_completed_at
+          ON extraction_jobs (completed_at)
+          WHERE completed_at IS NOT NULL;
+      `);
+    });
 
     this.selectByIdStmt = this.db.prepare(`
       SELECT ${JOB_COLUMNS}
@@ -196,7 +224,7 @@ export class SqliteJobQueueStore implements JobQueueStore {
     this.selectActiveByDedupeStmt = this.db.prepare(`
       SELECT ${JOB_COLUMNS}
       FROM extraction_jobs
-      WHERE dedupe_key = ? AND status IN ('queued', 'running')
+      WHERE owner_id = ? AND dedupe_key = ? AND status IN ('queued', 'running')
       ORDER BY seq ASC
       LIMIT 1
     `);
@@ -216,6 +244,7 @@ export class SqliteJobQueueStore implements JobQueueStore {
     this.insertJobStmt = this.db.prepare(`
       INSERT INTO extraction_jobs (
         id,
+        owner_id,
         lane,
         status,
         stage,
@@ -225,7 +254,7 @@ export class SqliteJobQueueStore implements JobQueueStore {
         attempts,
         created_at,
         updated_at
-      ) VALUES (?, ?, 'queued', 'queued', NULL, ?, ?, 0, ?, ?)
+      ) VALUES (?, ?, ?, 'queued', 'queued', NULL, ?, ?, 0, ?, ?)
       RETURNING ${JOB_COLUMNS}
     `);
 
@@ -380,7 +409,7 @@ export class SqliteJobQueueStore implements JobQueueStore {
   enqueue(params: EnqueueJobParams): EnqueueStoreResult {
     return this.withTransaction(() => {
       if (params.dedupeKey !== undefined) {
-        const existing = this.selectActiveByDedupeStmt.get(params.dedupeKey) as
+        const existing = this.selectActiveByDedupeStmt.get(params.ownerId, params.dedupeKey) as
           | RawJobRow
           | undefined;
         if (existing) {
@@ -423,6 +452,7 @@ export class SqliteJobQueueStore implements JobQueueStore {
       const id = this.generateId();
       const inserted = this.insertJobStmt.get(
         id,
+        params.ownerId,
         params.lane,
         JSON.stringify(params.input),
         params.dedupeKey ?? null,
@@ -482,10 +512,14 @@ export class SqliteJobQueueStore implements JobQueueStore {
     return updated ? parseJobRow(updated) : undefined;
   }
 
-  cancel(id: string): CancelStoreResult | undefined {
+  cancel(id: string, ownerId?: string): CancelStoreResult | undefined {
     return this.withTransaction(() => {
       const existing = this.selectByIdStmt.get(id) as RawJobRow | undefined;
       if (!existing) {
+        return undefined;
+      }
+
+      if (ownerId !== undefined && existing.owner_id !== ownerId) {
         return undefined;
       }
 
@@ -512,9 +546,15 @@ export class SqliteJobQueueStore implements JobQueueStore {
     });
   }
 
-  getById(id: string): ExtractionJob | undefined {
+  getById(id: string, ownerId?: string): ExtractionJob | undefined {
     const row = this.selectByIdStmt.get(id) as RawJobRow | undefined;
-    return row ? parseJobRow(row) : undefined;
+    if (!row) {
+      return undefined;
+    }
+    if (ownerId !== undefined && row.owner_id !== ownerId) {
+      return undefined;
+    }
+    return parseJobRow(row);
   }
 
   getQueuePosition(id: string, lane: JobLane): number | undefined {

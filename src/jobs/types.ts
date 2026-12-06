@@ -50,11 +50,14 @@ export interface JobError {
   details?: Record<string, unknown>;
 }
 
+export const DEFAULT_JOB_OWNER_ID = "anon";
+
 /**
  * Internal persisted job record stored by a JobQueueStore.
  */
 export interface ExtractionJob {
   id: string;
+  ownerId: string;
   lane: JobLane;
   status: JobStatus;
   stage: JobStage;
@@ -114,6 +117,7 @@ export interface QueueStats {
 }
 
 export interface EnqueueJobParams {
+  ownerId: string;
   lane: JobLane;
   input: JobInput;
   dedupeKey?: string;
@@ -160,8 +164,8 @@ export interface JobQueueStore {
   complete(id: string, result: ExtractionResult): MaybePromise<ExtractionJob | undefined>;
   fail(id: string, error: JobError): MaybePromise<ExtractionJob | undefined>;
   requeue(id: string, options?: RequeueJobOptions): MaybePromise<ExtractionJob | undefined>;
-  cancel(id: string): MaybePromise<CancelStoreResult | undefined>;
-  getById(id: string): MaybePromise<ExtractionJob | undefined>;
+  cancel(id: string, ownerId?: string): MaybePromise<CancelStoreResult | undefined>;
+  getById(id: string, ownerId?: string): MaybePromise<ExtractionJob | undefined>;
   getQueuePosition(id: string, lane: JobLane): MaybePromise<number | undefined>;
   recoverInterrupted(maxAttempts: number): MaybePromise<{
     requeued: ExtractionJob[];
@@ -179,10 +183,12 @@ export interface SubmitUrlJobInput {
   url: string;
   language?: string;
   skipCache?: boolean;
+  ownerId?: string;
 }
 
 export interface SubmitTextJobInput {
   text: string;
+  ownerId?: string;
 }
 
 export type SubmitJobResult =
@@ -195,6 +201,11 @@ export type SubmitJobResult =
       job: JobSnapshot;
       deduplicated: boolean;
     };
+
+export interface SubscribeJobOptions {
+  ownerId?: string;
+  onShutdown?: () => void;
+}
 
 export interface JobSubscription {
   snapshot: JobSnapshot;
@@ -213,12 +224,12 @@ export interface ExtractionJobQueue {
   start(): void | Promise<void>;
   submitUrl(input: SubmitUrlJobInput): Promise<SubmitJobResult>;
   submitText(input: SubmitTextJobInput): Promise<SubmitJobResult>;
-  getJob(id: string): Promise<JobSnapshot | undefined>;
-  cancelJob(id: string): Promise<JobSnapshot | undefined>;
+  getJob(id: string, ownerId?: string): Promise<JobSnapshot | undefined>;
+  cancelJob(id: string, ownerId?: string): Promise<JobSnapshot | undefined>;
   subscribe(
     id: string,
     listener: (event: JobEvent) => void,
-    onShutdown?: () => void,
+    options?: SubscribeJobOptions,
   ): Promise<JobSubscription | undefined>;
   getStats(): Promise<QueueStats>;
   close(): Promise<void>;

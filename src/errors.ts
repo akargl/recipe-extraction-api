@@ -3,6 +3,7 @@ import type { ContentfulStatusCode } from "hono/utils/http-status";
 export type ErrorCode =
   | "INVALID_REQUEST"
   | "INVALID_URL"
+  | "UNAUTHORIZED"
   | "FETCH_FAILED"
   | "FETCH_BLOCKED"
   | "NO_RECIPE_FOUND"

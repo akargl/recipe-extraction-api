@@ -172,23 +172,25 @@ describe("SqliteJobQueueStore", () => {
 
     const first = new SqliteJobQueueStore({ dbPath, now: () => now });
     const e1 = first.enqueue({
+      ownerId: "anon",
       lane: "webpage",
       input: {
         kind: "url",
         url: "https://example.com/a",
         normalizedUrl: "https://example.com/a",
       },
-      dedupeKey: "https://example.com/a",
+      dedupeKey: "anon::https://example.com/a",
       maxQueueSize: 10,
     });
     const e2 = first.enqueue({
+      ownerId: "anon",
       lane: "webpage",
       input: {
         kind: "url",
         url: "https://example.com/b",
         normalizedUrl: "https://example.com/b",
       },
-      dedupeKey: "https://example.com/b",
+      dedupeKey: "anon::https://example.com/b",
       maxQueueSize: 10,
     });
     expect(e1.kind).toBe("enqueued");
@@ -236,13 +238,14 @@ describe("SqliteJobQueueStore", () => {
     cleanups.push(() => store.close());
 
     const first = store.enqueue({
+      ownerId: "anon",
       lane: "video",
       input: {
         kind: "url",
         url: "https://youtu.be/abc",
         normalizedUrl: "https://www.youtube.com/watch?v=abc",
       },
-      dedupeKey: "https://www.youtube.com/watch?v=abc::auto",
+      dedupeKey: "anon::https://www.youtube.com/watch?v=abc::auto",
       maxQueueSize: 2,
       maxLaneQueueSize: 1,
     });
@@ -250,13 +253,14 @@ describe("SqliteJobQueueStore", () => {
 
     // Deduplicated URL does not consume another queue slot even when lane cap is reached
     const deduped = store.enqueue({
+      ownerId: "anon",
       lane: "video",
       input: {
         kind: "url",
         url: "https://www.youtube.com/watch?v=abc",
         normalizedUrl: "https://www.youtube.com/watch?v=abc",
       },
-      dedupeKey: "https://www.youtube.com/watch?v=abc::auto",
+      dedupeKey: "anon::https://www.youtube.com/watch?v=abc::auto",
       maxQueueSize: 2,
       maxLaneQueueSize: 1,
     });
@@ -267,13 +271,14 @@ describe("SqliteJobQueueStore", () => {
 
     // Distinct video job hits per-lane limit (1)
     const videoRejected = store.enqueue({
+      ownerId: "anon",
       lane: "video",
       input: {
         kind: "url",
         url: "https://youtu.be/def",
         normalizedUrl: "https://www.youtube.com/watch?v=def",
       },
-      dedupeKey: "https://www.youtube.com/watch?v=def::auto",
+      dedupeKey: "anon::https://www.youtube.com/watch?v=def::auto",
       maxQueueSize: 2,
       maxLaneQueueSize: 1,
     });
@@ -287,6 +292,7 @@ describe("SqliteJobQueueStore", () => {
 
     // Webpage job still fits under global cap (2)
     const webpageAccepted = store.enqueue({
+      ownerId: "anon",
       lane: "webpage",
       input: {
         kind: "url",
@@ -299,6 +305,7 @@ describe("SqliteJobQueueStore", () => {
 
     // Next text job hits global cap (2)
     const globalRejected = store.enqueue({
+      ownerId: "anon",
       lane: "text",
       input: { kind: "text", text: "200g flour" },
       maxQueueSize: 2,

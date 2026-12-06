@@ -18,14 +18,32 @@ const server = serve(
       ? `${deps.healthInfo.cache.backend}:${config.cache.dbPath}`
       : "disabled";
     const { text, webpage, video } = config.jobs.concurrency;
+    const authStatus = config.auth.enabled
+      ? `api-key (${config.auth.apiKeys.length} key${config.auth.apiKeys.length === 1 ? "" : "s"})`
+      : "disabled";
     console.log(
       `Recipe Extraction API listening on http://${info.address}:${info.port} ` +
         `(llm=${deps.healthInfo.llmProvider}:${deps.healthInfo.llmModel}, ` +
         `transcription=${deps.healthInfo.transcriptionProvider}, ` +
         `cache=${cacheStatus}, ` +
+        `auth=${authStatus}, ` +
         `jobs=${deps.jobQueue.backend}:${config.jobs.dbPath} ` +
         `[text=${text}, webpage=${webpage}, video=${video}, maxQueue=${config.jobs.maxQueueSize}])`,
     );
+
+    if (!config.auth.enabled) {
+      const host = config.server.host.toLowerCase();
+      const isLoopback = host === "127.0.0.1" || host === "::1" || host === "localhost";
+      if (config.auth.apiKeys.length > 0) {
+        console.warn(
+          "WARNING: AUTH_ENABLED=false overrides configured API_KEYS — /jobs/* endpoints are unauthenticated.",
+        );
+      } else if (!isLoopback) {
+        console.warn(
+          `WARNING: Listening on non-loopback host "${config.server.host}" with authentication disabled. Set API_KEYS to protect /jobs/* endpoints.`,
+        );
+      }
+    }
   },
 );
 

@@ -3,6 +3,7 @@ import type { RecipeExtractionService } from "../extractors/service.js";
 import type { ExtractionResult, ExtractionStage } from "../extractors/types.js";
 import { prepareUrlSubmission } from "./submission.js";
 import {
+  DEFAULT_JOB_OWNER_ID,
   isTerminalJobStatus,
   JOB_LANES,
   type ExtractionJob,
@@ -19,6 +20,7 @@ import {
   type SubmitJobResult,
   type SubmitTextJobInput,
   type SubmitUrlJobInput,
+  type SubscribeJobOptions,
 } from "./types.js";
 
 export interface LocalExtractionJobQueueOptions {
@@ -178,6 +180,7 @@ export class LocalExtractionJobQueue implements ExtractionJobQueue {
 
     const laneLimit = this.maxQueueSizePerLane?.[prepared.lane];
     const enqueued = await this.store.enqueue({
+      ownerId: prepared.ownerId,
       lane: prepared.lane,
       input: prepared.input,
       ...(prepared.dedupeKey !== undefined ? { dedupeKey: prepared.dedupeKey } : {}),
@@ -207,6 +210,7 @@ export class LocalExtractionJobQueue implements ExtractionJobQueue {
     const lane: JobLane = "text";
     const laneLimit = this.maxQueueSizePerLane?.[lane];
     const enqueued = await this.store.enqueue({
+      ownerId: input.ownerId ?? DEFAULT_JOB_OWNER_ID,
       lane,
       input: {
         kind: "text",
@@ -232,13 +236,13 @@ export class LocalExtractionJobQueue implements ExtractionJobQueue {
     };
   }
 
-  async getJob(id: string): Promise<JobSnapshot | undefined> {
-    const job = await this.store.getById(id);
+  async getJob(id: string, ownerId?: string): Promise<JobSnapshot | undefined> {
+    const job = await this.store.getById(id, ownerId);
     return job ? this.toSnapshot(job) : undefined;
   }
 
-  async cancelJob(id: string): Promise<JobSnapshot | undefined> {
-    const cancelled = await this.store.cancel(id);
+  async cancelJob(id: string, ownerId?: string): Promise<JobSnapshot | undefined> {
+    const cancelled = await this.store.cancel(id, ownerId);
     if (!cancelled) {
       return undefined;
     }
@@ -270,24 +274,23 @@ export class LocalExtractionJobQueue implements ExtractionJobQueue {
   async subscribe(
     id: string,
     listener: (event: JobEvent) => void,
-    onShutdown?: () => void,
+    options?: SubscribeJobOptions,
   ): Promise<JobSubscription | undefined> {
-    const job = await this.store.getById(id);
-    if (!job) {
+    const initialJob = await this.store.getById(id, options?.ownerId);
+    if (!initialJob) {
       return undefined;
     }
 
-    const snapshot = await this.toSnapshot(job);
-    if (isTerminalJobStatus(job.status)) {
+    if (isTerminalJobStatus(initialJob.status)) {
       return {
-        snapshot,
+        snapshot: await this.toSnapshot(initialJob),
         unsubscribe: () => {},
       };
     }
 
     if (this.closing) {
       return {
-        snapshot,
+        snapshot: await this.toSnapshot(initialJob),
         closed: true,
         unsubscribe: () => {},
       };
@@ -306,9 +309,11 @@ export class LocalExtractionJobQueue implements ExtractionJobQueue {
       );
     }
 
+    // Register the subscriber BEFORE any further awaits so terminal events emitted while
+    // computing the snapshot cannot be missed.
     const entry: SubscriberEntry = {
       listener,
-      ...(onShutdown !== undefined ? { onShutdown } : {}),
+      ...(options?.onShutdown !== undefined ? { onShutdown: options.onShutdown } : {}),
     };
     let set = existingSet;
     if (!set) {
@@ -319,21 +324,49 @@ export class LocalExtractionJobQueue implements ExtractionJobQueue {
     this.totalSubscribers += 1;
 
     let unsubscribed = false;
-    return {
-      snapshot,
-      unsubscribe: () => {
-        if (unsubscribed) return;
-        unsubscribed = true;
-        const current = this.subscribers.get(id);
-        if (!current) return;
-        if (current.delete(entry)) {
-          this.totalSubscribers = Math.max(0, this.totalSubscribers - 1);
-        }
-        if (current.size === 0) {
-          this.subscribers.delete(id);
-        }
-      },
+    const unsubscribe = (): void => {
+      if (unsubscribed) return;
+      unsubscribed = true;
+      const current = this.subscribers.get(id);
+      if (!current) return;
+      if (current.delete(entry)) {
+        this.totalSubscribers = Math.max(0, this.totalSubscribers - 1);
+      }
+      if (current.size === 0) {
+        this.subscribers.delete(id);
+      }
     };
+
+    try {
+      // Re-read after registration to close any race where the job finished between getById and add.
+      const latestJob = (await this.store.getById(id, options?.ownerId)) ?? initialJob;
+      const snapshot = await this.toSnapshot(latestJob);
+
+      if (isTerminalJobStatus(latestJob.status)) {
+        unsubscribe();
+        return {
+          snapshot,
+          unsubscribe: () => {},
+        };
+      }
+
+      if (this.closing) {
+        unsubscribe();
+        return {
+          snapshot,
+          closed: true,
+          unsubscribe: () => {},
+        };
+      }
+
+      return {
+        snapshot,
+        unsubscribe,
+      };
+    } catch (err) {
+      unsubscribe();
+      throw err;
+    }
   }
 
   async getStats(): Promise<QueueStats> {

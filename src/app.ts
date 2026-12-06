@@ -2,6 +2,12 @@ import { Hono, type Context } from "hono";
 import { logger } from "hono/logger";
 import { streamSSE } from "hono/streaming";
 import { z } from "zod";
+import {
+  ApiKeyAuthenticator,
+  createAuthMiddleware,
+  type AuthConfig,
+  type AuthenticatedCaller,
+} from "./auth/api-key.js";
 import { SqliteRecipeCache } from "./cache/sqlite-recipe-cache.js";
 import type { RecipeCache } from "./cache/types.js";
 import type { AppConfig } from "./config.js";
@@ -58,6 +64,7 @@ export interface AppDependencies {
       backend: string;
     };
   };
+  auth?: AuthConfig;
   sseHeartbeatMs?: number;
   enableLogger?: boolean;
   close?: () => void | Promise<void>;
@@ -116,6 +123,7 @@ export function createDependenciesFromConfig(config: AppConfig): AppDependencies
         backend: cache?.backend ?? "none",
       },
     },
+    auth: config.auth,
     sseHeartbeatMs: config.jobs.sseHeartbeatMs,
     enableLogger: true,
     close: async () => {
@@ -162,12 +170,17 @@ function shouldBypassCacheFromHeader(cacheControl: string | undefined): boolean 
   return directives.includes("no-cache") || directives.includes("no-store");
 }
 
-function buildSubmitUrlInput(c: Context, body: ExtractUrlBody): SubmitUrlJobInput {
+function buildSubmitUrlInput(
+  c: Context,
+  body: ExtractUrlBody,
+  ownerId: string,
+): SubmitUrlJobInput {
   const skipCache =
     body.skipCache ?? shouldBypassCacheFromHeader(c.req.header("cache-control"));
 
   return {
     url: body.url,
+    ownerId,
     ...(body.language !== undefined ? { language: body.language } : {}),
     ...(skipCache ? { skipCache: true } : {}),
   };
@@ -195,9 +208,16 @@ function cachedResultResponse(c: Context, result: ExtractionResult): Response {
 
 const DEFAULT_SSE_HEARTBEAT_MS = 15_000;
 
-export function createApp(deps: AppDependencies): Hono {
-  const app = new Hono();
+type AppEnv = {
+  Variables: {
+    caller: AuthenticatedCaller;
+  };
+};
+
+export function createApp(deps: AppDependencies): Hono<AppEnv> {
+  const app = new Hono<AppEnv>();
   const sseHeartbeatMs = deps.sseHeartbeatMs ?? DEFAULT_SSE_HEARTBEAT_MS;
+  const authenticator = new ApiKeyAuthenticator(deps.auth ?? { enabled: false, apiKeys: [] });
 
   if (deps.enableLogger) {
     app.use("*", logger());
@@ -215,13 +235,17 @@ export function createApp(deps: AppDependencies): Hono {
         provider: deps.healthInfo.transcriptionProvider,
       },
       ...(deps.healthInfo.cache !== undefined ? { cache: deps.healthInfo.cache } : {}),
+      ...(deps.auth !== undefined ? { auth: { enabled: authenticator.enabled } } : {}),
       jobs: jobStats,
     });
   });
 
+  app.use("/jobs/*", createAuthMiddleware(authenticator));
+
   app.post("/jobs/extract/url", async (c) => {
+    const caller = c.get("caller");
     const body = await parseJsonBody(c, extractUrlBodySchema);
-    const input = buildSubmitUrlInput(c, body);
+    const input = buildSubmitUrlInput(c, body, caller.ownerId);
     const submitted = await deps.jobQueue.submitUrl(input);
 
     if (submitted.kind === "cached") {
@@ -239,8 +263,12 @@ export function createApp(deps: AppDependencies): Hono {
   });
 
   app.post("/jobs/extract/text", async (c) => {
+    const caller = c.get("caller");
     const body = await parseJsonBody(c, extractTextBodySchema);
-    const submitted = await deps.jobQueue.submitText({ text: body.text });
+    const submitted = await deps.jobQueue.submitText({
+      text: body.text,
+      ownerId: caller.ownerId,
+    });
 
     if (submitted.kind === "cached") {
       return cachedResultResponse(c, submitted.result);
@@ -252,8 +280,9 @@ export function createApp(deps: AppDependencies): Hono {
   });
 
   app.get("/jobs/:id", async (c) => {
+    const caller = c.get("caller");
     const id = c.req.param("id");
-    const job = await deps.jobQueue.getJob(id);
+    const job = await deps.jobQueue.getJob(id, caller.ownerId);
     if (!job) {
       throw new AppError("JOB_NOT_FOUND", `Job "${id}" not found.`, 404);
     }
@@ -261,8 +290,9 @@ export function createApp(deps: AppDependencies): Hono {
   });
 
   app.delete("/jobs/:id", async (c) => {
+    const caller = c.get("caller");
     const id = c.req.param("id");
-    const job = await deps.jobQueue.cancelJob(id);
+    const job = await deps.jobQueue.cancelJob(id, caller.ownerId);
     if (!job) {
       throw new AppError("JOB_NOT_FOUND", `Job "${id}" not found.`, 404);
     }
@@ -270,6 +300,7 @@ export function createApp(deps: AppDependencies): Hono {
   });
 
   app.get("/jobs/:id/events", async (c) => {
+    const caller = c.get("caller");
     const id = c.req.param("id");
     const pendingEvents: JobEvent[] = [];
     let closed = false;
@@ -287,9 +318,12 @@ export function createApp(deps: AppDependencies): Hono {
         pendingEvents.push(event);
         wake();
       },
-      () => {
-        closed = true;
-        wake();
+      {
+        ownerId: caller.ownerId,
+        onShutdown: () => {
+          closed = true;
+          wake();
+        },
       },
     );
 

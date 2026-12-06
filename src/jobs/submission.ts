@@ -6,7 +6,12 @@ import {
   normalizeUrlForCache,
   parseHttpUrl,
 } from "../utils/url.js";
-import type { JobInput, JobLane, SubmitUrlJobInput } from "./types.js";
+import {
+  DEFAULT_JOB_OWNER_ID,
+  type JobInput,
+  type JobLane,
+  type SubmitUrlJobInput,
+} from "./types.js";
 
 export type PreparedUrlSubmission =
   | {
@@ -15,6 +20,7 @@ export type PreparedUrlSubmission =
     }
   | {
       kind: "enqueue";
+      ownerId: string;
       lane: JobLane;
       input: Extract<JobInput, { kind: "url" }>;
       dedupeKey?: string;
@@ -23,7 +29,7 @@ export type PreparedUrlSubmission =
 /**
  * Shared URL submission preparation used in front of any ExtractionJobQueue backend:
  * validates syntax & non-private host/IPs, checks cache for an immediate hit,
- * classifies the target lane ("webpage" | "video"), and builds the deduplication key.
+ * classifies the target lane ("webpage" | "video"), and builds an owner-scoped dedupe key.
  */
 export async function prepareUrlSubmission(
   service: Pick<RecipeExtractionService, "getCachedUrl">,
@@ -45,16 +51,18 @@ export async function prepareUrlSubmission(
     }
   }
 
+  const ownerId = input.ownerId ?? DEFAULT_JOB_OWNER_ID;
   const urlKind = classifyUrl(parsedUrl);
   const lane: JobLane = urlKind === "web" ? "webpage" : "video";
   const dedupeKey = !skipCache
     ? lane === "video"
-      ? `${normalizedUrl}::${input.language ?? "auto"}`
-      : normalizedUrl
+      ? `${ownerId}::${normalizedUrl}::${input.language ?? "auto"}`
+      : `${ownerId}::${normalizedUrl}`
     : undefined;
 
   return {
     kind: "enqueue",
+    ownerId,
     lane,
     input: {
       kind: "url",

@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { z } from "zod";
+import { parseApiKeysEnv, type AuthConfig } from "./auth/api-key.js";
 import { AppError } from "./errors.js";
 
 const booleanStringSchema = z
@@ -66,6 +67,9 @@ const envSchema = z.object({
   JOBS_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(10).default(2),
   JOBS_RETRY_AFTER_SECONDS: z.coerce.number().int().min(1).max(3600).default(5),
   JOBS_SSE_HEARTBEAT_MS: z.coerce.number().int().min(1_000).max(300_000).default(15_000),
+
+  AUTH_ENABLED: booleanStringSchema.optional(),
+  API_KEYS: z.string().optional(),
 }).superRefine((data, ctx) => {
   const laneCaps: Array<[string, number]> = [
     ["JOBS_MAX_QUEUE_SIZE_TEXT", data.JOBS_MAX_QUEUE_SIZE_TEXT],
@@ -159,6 +163,7 @@ export interface AppConfig {
     retryAfterSeconds: number;
     sseHeartbeatMs: number;
   };
+  auth: AuthConfig;
 }
 
 function emptyToUndefined(value: string | undefined): string | undefined {
@@ -189,6 +194,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   }
 
   const data = parsed.data;
+  const apiKeys = parseApiKeysEnv(data.API_KEYS);
+  const authEnabled = data.AUTH_ENABLED ?? apiKeys.length > 0;
+  if (authEnabled && apiKeys.length === 0) {
+    throw new AppError(
+      "CONFIGURATION_ERROR",
+      "Invalid configuration: AUTH_ENABLED is true but API_KEYS is empty. Set API_KEYS or AUTH_ENABLED=false.",
+      500,
+    );
+  }
 
   const config: AppConfig = {
     server: {
@@ -281,6 +295,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       maxAttempts: data.JOBS_MAX_ATTEMPTS,
       retryAfterSeconds: data.JOBS_RETRY_AFTER_SECONDS,
       sseHeartbeatMs: data.JOBS_SSE_HEARTBEAT_MS,
+    },
+    auth: {
+      enabled: authEnabled,
+      apiKeys,
     },
   };
 
