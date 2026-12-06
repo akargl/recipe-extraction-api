@@ -1,7 +1,12 @@
 import type { RecipeCache } from "../cache/types.js";
 import { AppError } from "../errors.js";
 import type { LlmRecipeExtractor } from "../llm/recipe-extractor.js";
-import { classifyUrl, normalizeUrlForCache, parseHttpUrl } from "../utils/url.js";
+import {
+  canonicalizeSourceUrl,
+  classifyUrl,
+  normalizeUrlForCache,
+  parseHttpUrl,
+} from "../utils/url.js";
 import type { ExtractionResult, StageCallback } from "./types.js";
 import type { VideoRecipeExtractor } from "./video.js";
 import type { WebpageRecipeExtractor } from "./webpage.js";
@@ -25,6 +30,45 @@ function isAbortError(err: unknown): boolean {
   );
 }
 
+function resolveCanonicalSourceWithFallback(
+  candidate: string | undefined,
+  fallbackUrl: URL,
+): string {
+  if (candidate !== undefined) {
+    try {
+      return canonicalizeSourceUrl(candidate);
+    } catch {
+      // Fall back to a valid canonicalized fallback URL if stored provenance is invalid.
+    }
+  }
+  return canonicalizeSourceUrl(fallbackUrl);
+}
+
+function canonicalizeUrlExtractionResult(
+  result: ExtractionResult,
+  fallbackUrl: URL,
+): ExtractionResult {
+  const previousSourceUrl = result.sourceUrl;
+  const canonicalSource = resolveCanonicalSourceWithFallback(previousSourceUrl, fallbackUrl);
+
+  const recipe =
+    previousSourceUrl !== undefined &&
+    result.recipe.url === previousSourceUrl &&
+    canonicalSource !== previousSourceUrl
+      ? { ...result.recipe, url: canonicalSource }
+      : result.recipe;
+
+  if (recipe === result.recipe && canonicalSource === result.sourceUrl) {
+    return result;
+  }
+
+  return {
+    ...result,
+    recipe,
+    sourceUrl: canonicalSource,
+  };
+}
+
 export class RecipeExtractionService {
   private readonly inFlight = new Map<string, Promise<ExtractionResult>>();
 
@@ -45,12 +89,25 @@ export class RecipeExtractionService {
     if (!cached) {
       return undefined;
     }
-    return {
-      recipe: cached.recipe,
-      method: cached.method,
-      ...(cached.sourceUrl !== undefined ? { sourceUrl: cached.sourceUrl } : {}),
-      cacheStatus: "hit",
-    };
+
+    let fallbackUrl = parsedUrl;
+    if (cached.originalUrl) {
+      try {
+        fallbackUrl = parseHttpUrl(cached.originalUrl);
+      } catch {
+        // Keep parsedUrl as fallback if stored originalUrl is invalid.
+      }
+    }
+
+    return canonicalizeUrlExtractionResult(
+      {
+        recipe: cached.recipe,
+        method: cached.method,
+        ...(cached.sourceUrl !== undefined ? { sourceUrl: cached.sourceUrl } : {}),
+        cacheStatus: "hit",
+      },
+      fallbackUrl,
+    );
   }
 
   async extractFromUrl(url: string, options?: ExtractUrlOptions): Promise<ExtractionResult> {
@@ -118,7 +175,7 @@ export class RecipeExtractionService {
     options?: ExtractUrlOptions,
   ): Promise<ExtractionResult> {
     const kind = classifyUrl(parsedUrl);
-    const result =
+    const rawResult =
       kind === "youtube" || kind === "instagram"
         ? await this.videoExtractor.extract(
             parsedUrl,
@@ -141,6 +198,8 @@ export class RecipeExtractionService {
                 }
               : undefined,
           );
+
+    const result = canonicalizeUrlExtractionResult(rawResult, parsedUrl);
 
     if (this.cache && !options?.signal?.aborted) {
       await this.writeCacheSafe(cacheKey, parsedUrl.href, result);

@@ -4,7 +4,7 @@ import { createApp } from "../src/app.js";
 import { AppError } from "../src/errors.js";
 import { RecipeExtractionService } from "../src/extractors/service.js";
 import { VideoRecipeExtractor } from "../src/extractors/video.js";
-import { WebpageRecipeExtractor } from "../src/extractors/webpage.js";
+import { resolveCanonicalWebUrl, WebpageRecipeExtractor } from "../src/extractors/webpage.js";
 import type { MediaDownloader, VideoMetadata } from "../src/extractors/ytdlp.js";
 import { LocalExtractionJobQueue } from "../src/jobs/local-job-queue.js";
 import { SqliteJobQueueStore } from "../src/jobs/sqlite-job-store.js";
@@ -101,6 +101,118 @@ describe("WebpageRecipeExtractor", () => {
     expect(result.recipe["@context"]).toBe("https://schema.org");
     expect(result.recipe["@type"]).toBe("Recipe");
     expect(result.recipe.recipeIngredient).toEqual(["500g carrots", "2 tbsp olive oil"]);
+  });
+
+  it("resolves canonical webpage URL from same-site link[rel=canonical] and strips tracking params", async () => {
+    expect(
+      resolveCanonicalWebUrl(
+        '<html><head><link rel="canonical" href="https://www.example.com/recipes/cake/?utm_source=cms#top" /></head></html>',
+        "https://m.example.com/recipes/cake?print=1&utm_source=ig",
+      ),
+    ).toBe("https://www.example.com/recipes/cake/");
+
+    expect(
+      resolveCanonicalWebUrl(
+        '<html><head><link rel="CANONICAL" href="/recipes/cake/" /></head></html>',
+        "https://example.com/recipes/cake?fbclid=123",
+      ),
+    ).toBe("https://example.com/recipes/cake/");
+
+    // Ignores cross-site canonical links
+    expect(
+      resolveCanonicalWebUrl(
+        '<html><head><link rel="canonical" href="https://other-site.com/stolen" /></head></html>',
+        "https://example.com/recipes/cake?utm_source=ig",
+      ),
+    ).toBe("https://example.com/recipes/cake");
+
+    // Ignores misconfigured root-collapsing canonical links (including with tracking params or ///)
+    expect(
+      resolveCanonicalWebUrl(
+        '<html><head><link rel="canonical" href="https://example.com/" /></head></html>',
+        "https://example.com/recipes/cake?utm_source=ig",
+      ),
+    ).toBe("https://example.com/recipes/cake");
+    expect(
+      resolveCanonicalWebUrl(
+        '<html><head><link rel="canonical" href="https://example.com/?utm_source=cms" /></head></html>',
+        "https://example.com/recipes/cake",
+      ),
+    ).toBe("https://example.com/recipes/cake");
+    expect(
+      resolveCanonicalWebUrl(
+        '<html><head><link rel="canonical" href="https://example.com///" /></head></html>',
+        "https://example.com/recipes/cake",
+      ),
+    ).toBe("https://example.com/recipes/cake");
+
+    // Resolves relative canonical against <head><base href="..."> and skips invalid/cross-site first links
+    expect(
+      resolveCanonicalWebUrl(
+        `<html><head>
+          <base href="/recipes/" />
+          <link rel="canonical" href="https://evil.example/hijack" />
+          <link rel="canonical" href="cake/" />
+        </head></html>`,
+        "https://example.com/print/preview",
+      ),
+    ).toBe("https://example.com/recipes/cake/");
+
+    // Ignores canonical links inside <body>, scheme downgrades, credentials, and mismatched ports
+    expect(
+      resolveCanonicalWebUrl(
+        '<html><head></head><body><link rel="canonical" href="https://example.com/recipes/spoofed" /></body></html>',
+        "https://example.com/recipes/cake",
+      ),
+    ).toBe("https://example.com/recipes/cake");
+    expect(
+      resolveCanonicalWebUrl(
+        '<html><head><link rel="canonical" href="http://example.com/recipes/cake" /></head></html>',
+        "https://example.com/recipes/cake",
+      ),
+    ).toBe("https://example.com/recipes/cake");
+    expect(
+      resolveCanonicalWebUrl(
+        '<html><head><link rel="canonical" href="https://user:pass@example.com/recipes/cake" /></head></html>',
+        "https://example.com/recipes/cake",
+      ),
+    ).toBe("https://example.com/recipes/cake");
+    expect(
+      resolveCanonicalWebUrl(
+        '<html><head><link rel="canonical" href="https://example.com:8443/recipes/cake" /></head></html>',
+        "https://example.com/recipes/cake",
+      ),
+    ).toBe("https://example.com/recipes/cake");
+
+    const llm = createMockLlm(() => {
+      throw new Error("LLM should not be called");
+    });
+    const extractor = new WebpageRecipeExtractor(
+      new LlmRecipeExtractor(llm),
+      { timeoutMs: 5000, maxBytes: 1024 * 1024 },
+      async () => ({
+        finalUrl: "https://m.example.com/recipes/cake?utm_source=ig&fbclid=123",
+        contentType: "text/html",
+        html: `<html><head>
+          <link rel="canonical" href="https://www.example.com/recipes/cake/" />
+          <script type="application/ld+json">
+            {
+              "@context": "https://schema.org",
+              "@type": "Recipe",
+              "name": "Canonical Cake",
+              "recipeIngredient": ["100g sugar"],
+              "recipeInstructions": [{ "@type": "HowToStep", "text": "Bake." }]
+            }
+          </script>
+        </head></html>`,
+      }),
+    );
+
+    const result = await extractor.extract(
+      new URL("https://m.example.com/recipes/cake?utm_source=ig&fbclid=123"),
+    );
+    expect(result.sourceUrl).toBe("https://www.example.com/recipes/cake/");
+    expect(result.recipe.url).toBe("https://www.example.com/recipes/cake/");
   });
 });
 
@@ -245,6 +357,81 @@ describe("VideoRecipeExtractor", () => {
     expect(result.method).toBe("video-subtitles-llm");
     expect(downloader.downloadSubtitles).toHaveBeenCalledOnce();
     expect(downloader.downloadAudio).not.toHaveBeenCalled();
+  });
+
+  it("canonicalizes video sourceUrl and recipe.url even when yt-dlp echoes tracking parameters", async () => {
+    const metadata: VideoMetadata = {
+      title: "Crispy Tofu",
+      description: "400g tofu, 2 tbsp soy sauce. Cut tofu and bake 20 min at 200C.",
+      uploader: "chef",
+      webpageUrl:
+        "https://www.instagram.com/reel/Dez7g_wTlum/?utm_source=ig_web_copy_link&cnvx=abc&avpt=xyz",
+      subtitles: [],
+      automaticCaptions: [],
+    };
+    const downloader: MediaDownloader = {
+      fetchMetadata: vi.fn(async () => metadata),
+      downloadSubtitles: vi.fn(),
+      downloadAudio: vi.fn(),
+    };
+    const transcriber: Transcriber = {
+      name: "mock-whisper",
+      transcribe: vi.fn(),
+    };
+    const llm = createMockLlm(() => ({
+      hasRecipe: true,
+      isComplete: true,
+      recipe: {
+        name: "Crispy Tofu",
+        recipeIngredient: ["400g tofu", "2 tbsp soy sauce"],
+        instructionSections: [{ sectionName: null, steps: ["Cut tofu and bake 20 min at 200C."] }],
+      },
+    }));
+
+    const extractor = new VideoRecipeExtractor(downloader, transcriber, new LlmRecipeExtractor(llm));
+    const result = await extractor.extract(
+      new URL(
+        "https://www.instagram.com/chef/reel/Dez7g_wTlum/?utm_source=ig_web_copy_link&cnvx=abc&avpt=xyz",
+      ),
+    );
+
+    expect(result.sourceUrl).toBe("https://www.instagram.com/reel/Dez7g_wTlum/");
+    expect(result.recipe.url).toBe("https://www.instagram.com/reel/Dez7g_wTlum/");
+  });
+
+  it("ignores unrelated, credentialed, or private video metadata webpageUrl values", async () => {
+    const metadata: VideoMetadata = {
+      title: "Pasta",
+      description: "200g pasta, 2 tbsp pesto. Boil pasta and toss with pesto.",
+      uploader: "chef",
+      webpageUrl: "http://127.0.0.1:8080/internal",
+      subtitles: [],
+      automaticCaptions: [],
+    };
+    const downloader: MediaDownloader = {
+      fetchMetadata: vi.fn(async () => metadata),
+      downloadSubtitles: vi.fn(),
+      downloadAudio: vi.fn(),
+    };
+    const transcriber: Transcriber = {
+      name: "mock-whisper",
+      transcribe: vi.fn(),
+    };
+    const llm = createMockLlm(() => ({
+      hasRecipe: true,
+      isComplete: true,
+      recipe: {
+        name: "Pasta",
+        recipeIngredient: ["200g pasta", "2 tbsp pesto"],
+        instructionSections: [{ sectionName: null, steps: ["Boil pasta and toss with pesto."] }],
+      },
+    }));
+
+    const extractor = new VideoRecipeExtractor(downloader, transcriber, new LlmRecipeExtractor(llm));
+    const result = await extractor.extract(new URL("https://youtu.be/bG8KpOvN5V8?si=share"));
+
+    expect(result.sourceUrl).toBe("https://www.youtube.com/watch?v=bG8KpOvN5V8");
+    expect(result.recipe.url).toBe("https://www.youtube.com/watch?v=bG8KpOvN5V8");
   });
 });
 

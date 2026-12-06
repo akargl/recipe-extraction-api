@@ -73,6 +73,7 @@ Responses:
   {
     "status": "completed",
     "stage": "completed",
+    "sourceUrl": "https://...",
     "result": {
       "recipe": { "@context": "https://schema.org", "@type": "Recipe", "...": "..." },
       "method": "json-ld",
@@ -81,7 +82,7 @@ Responses:
     }
   }
   ```
-- **`202 Accepted` (queued / deduplicated):** Returns a job snapshot with `Location: /jobs/<id>`, `statusUrl`, and `eventsUrl`. Concurrent submissions of equivalent URLs by the same owner (API key + optional `X-User-Id`) coalesce onto that owner's active job (`X-Job-Deduplicated: true`); different API keys or `X-User-Id` values receive isolated job IDs so one user cannot read or cancel another's job.
+- **`202 Accepted` (queued / deduplicated):** Returns a job snapshot with `Location: /jobs/<id>`, `statusUrl`, `eventsUrl`, and normalized `sourceUrl` (which updates to the resolved canonical source URL upon completion if redirects, `<link rel="canonical">`, or video metadata resolve differently). Concurrent submissions of equivalent URLs by the same owner (API key + optional `X-User-Id`) coalesce onto that owner's active job (`X-Job-Deduplicated: true`); different API keys or `X-User-Id` values receive isolated job IDs so one user cannot read or cancel another's job.
 - **`503 Service Unavailable` (`QUEUE_FULL`):** Returned with a `Retry-After` header when global or per-lane queue backpressure limits are reached.
 
 ### `POST /jobs/extract/text`
@@ -94,7 +95,7 @@ Submit plain text for asynchronous recipe extraction:
 Returns `202 Accepted` with `Location: /jobs/<id>` and the queued job snapshot (or `503 QUEUE_FULL` under backpressure).
 
 ### `GET /jobs/:id`
-Poll the current state of an extraction job (`queued`, `running`, `completed`, `failed`, or `cancelled`), including its current pipeline `stage`, `queuePosition` (while queued), timestamps, and terminal `result` (containing the `https://schema.org/Recipe` JSON-LD document, `method`, `sourceUrl`, and `cacheStatus`) or structured `error`.
+Poll the current state of an extraction job (`queued`, `running`, `completed`, `failed`, or `cancelled`), including its current pipeline `stage`, `queuePosition` (while queued), `sourceUrl` (for URL jobs), timestamps, and terminal `result` (containing the `https://schema.org/Recipe` JSON-LD document, `method`, canonical `sourceUrl` for URL jobs, and `cacheStatus`) or structured `error`.
 
 ### `GET /jobs/:id/events`
 Server-Sent Events (`text/event-stream`) stream for real-time job updates:

@@ -1204,6 +1204,86 @@ describe("LocalExtractionJobQueue & Async /jobs/* HTTP API", () => {
     expect(submitUrl.headers.get("retry-after")).toBe("12");
   });
 
+  it("returns canonical sourceUrl on queued, completed, and reopened legacy persisted jobs", async () => {
+    const dbPath = await makeTempDbPath("canonical-jobs.sqlite");
+    const gate = createDeferred<void>();
+    const dirtyIgUrl =
+      "https://www.instagram.com/reel/Dez7g_wTlum/?utm_source=ig_web_copy_link&cnvx=abc&avpt=xyz";
+    const canonicalIgUrl = "https://www.instagram.com/reel/Dez7g_wTlum/";
+
+    const service = {
+      getCachedUrl: vi.fn(async () => undefined),
+      extractFromUrl: vi.fn(async () => {
+        await gate.promise;
+        return createSampleResult("Reel Cake", dirtyIgUrl);
+      }),
+      extractFromText: vi.fn(),
+    } as unknown as RecipeExtractionService;
+
+    const queue = new LocalExtractionJobQueue({
+      store: new SqliteJobQueueStore({ dbPath }),
+      service,
+      concurrency: { text: 1, webpage: 1, video: 1 },
+      maxQueueSize: 10,
+    });
+
+    const app = createApp({
+      jobQueue: queue,
+      healthInfo: {
+        llmProvider: "mock",
+        llmModel: "mock-model",
+        transcriptionProvider: "mock-whisper",
+      },
+      enableLogger: false,
+    });
+
+    // Submitted job snapshot immediately exposes canonical sourceUrl
+    const submitRes = await app.request("/jobs/extract/url", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url: dirtyIgUrl }),
+    });
+    expect(submitRes.status).toBe(202);
+    const accepted = (await submitRes.json()) as JobSnapshot;
+    expect(accepted.sourceUrl).toBe(canonicalIgUrl);
+
+    // Completed job snapshot canonicalizes result.sourceUrl and matching recipe.url too
+    gate.resolve();
+    const completed = await waitForTerminalJob(app, accepted.id);
+    expect(completed.status).toBe("completed");
+    expect(completed.sourceUrl).toBe(canonicalIgUrl);
+    expect(completed.result?.sourceUrl).toBe(canonicalIgUrl);
+    expect(completed.result?.recipe.url).toBe(canonicalIgUrl);
+
+    await queue.close();
+
+    // Reopen SQLite database with the persisted legacy un-canonicalized result row
+    const reopenedQueue = new LocalExtractionJobQueue({
+      store: new SqliteJobQueueStore({ dbPath }),
+      service,
+      concurrency: { text: 1, webpage: 1, video: 1 },
+      maxQueueSize: 10,
+    });
+    cleanups.push(() => reopenedQueue.close());
+
+    const reopenedApp = createApp({
+      jobQueue: reopenedQueue,
+      healthInfo: {
+        llmProvider: "mock",
+        llmModel: "mock-model",
+        transcriptionProvider: "mock-whisper",
+      },
+      enableLogger: false,
+    });
+
+    const reopenedRes = await reopenedApp.request(`/jobs/${accepted.id}`);
+    expect(reopenedRes.status).toBe(200);
+    const reopenedJob = (await reopenedRes.json()) as JobSnapshot;
+    expect(reopenedJob.sourceUrl).toBe(canonicalIgUrl);
+    expect(reopenedJob.result?.sourceUrl).toBe(canonicalIgUrl);
+    expect(reopenedJob.result?.recipe.url).toBe(canonicalIgUrl);
+  });
+
   it("loads job queue configuration defaults, overrides, and rejects invalid lane caps", () => {
     const defaults = loadConfig({});
     expect(defaults.jobs).toEqual({

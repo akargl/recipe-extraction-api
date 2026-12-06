@@ -383,6 +383,53 @@ describe("RecipeExtractionService caching", () => {
       cache.close();
     }
   });
+
+  it("canonicalizes legacy non-canonical sourceUrl and recipe.url entries on cache read", async () => {
+    const cache = new SqliteRecipeCache({ dbPath: ":memory:" });
+    try {
+      const dirtyUrl =
+        "https://www.instagram.com/reel/Dez7g_wTlum/?utm_source=ig_web_copy_link&cnvx=abc&avpt=xyz";
+      cache.set(
+        "https://www.instagram.com/reel/Dez7g_wTlum/",
+        dirtyUrl,
+        createSampleResult("Legacy Reel Recipe", dirtyUrl),
+      );
+
+      const llmExtractor = new LlmRecipeExtractor(
+        createMockLlm(() => ({ hasRecipe: false, isComplete: false })),
+      );
+      const service = new RecipeExtractionService(
+        new WebpageRecipeExtractor(llmExtractor, { timeoutMs: 1000, maxBytes: 1024 }),
+        new VideoRecipeExtractor(
+          { fetchMetadata: vi.fn(), downloadSubtitles: vi.fn(), downloadAudio: vi.fn() },
+          { name: "mock", transcribe: vi.fn() },
+          llmExtractor,
+        ),
+        llmExtractor,
+        cache,
+      );
+
+      const cached = await service.getCachedUrl(dirtyUrl);
+      expect(cached).toBeDefined();
+      expect(cached?.sourceUrl).toBe("https://www.instagram.com/reel/Dez7g_wTlum/");
+      expect(cached?.recipe.url).toBe("https://www.instagram.com/reel/Dez7g_wTlum/");
+
+      // When source_url is missing or invalid in a legacy row, recover consistently from originalUrl
+      cache.set("https://example.com/no-source", "https://example.com/no-source/?utm_source=old", {
+        recipe: {
+          "@context": "https://schema.org",
+          "@type": "Recipe",
+          name: "Null Source Recipe",
+          recipeIngredient: ["1 egg"],
+        },
+        method: "json-ld",
+      });
+      const recovered = await service.getCachedUrl("https://example.com/no-source");
+      expect(recovered?.sourceUrl).toBe("https://example.com/no-source/");
+    } finally {
+      cache.close();
+    }
+  });
 });
 
 describe("HTTP API cache controls & config", () => {
@@ -484,10 +531,13 @@ describe("HTTP API cache controls & config", () => {
       expect(res2.status).toBe(200);
       expect(res2.headers.get("x-cache")).toBe("HIT");
       expect(res2.headers.get("x-extraction-method")).toBe("json-ld");
+      expect(res2.headers.get("x-source-url")).toBe("https://example.com/pancakes");
       expect(res2.headers.get("location")).toBeNull();
       const body2 = await res2.json();
       expect(body2.status).toBe("completed");
       expect(body2.id).toBeUndefined();
+      expect(body2.sourceUrl).toBe("https://example.com/pancakes");
+      expect(body2.result.sourceUrl).toBe("https://example.com/pancakes");
       expect(body2.result.cacheStatus).toBe("hit");
       expect(body2.result.recipe.name).toBe("Pancakes #1");
       expect(fetcher).toHaveBeenCalledTimes(1);

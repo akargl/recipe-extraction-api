@@ -5,6 +5,12 @@ import { AppError } from "../errors.js";
 import type { LlmRecipeExtractor } from "../llm/recipe-extractor.js";
 import type { RecipeSourceMetadata, SchemaOrgRecipe } from "../schema/recipe.js";
 import type { Transcriber } from "../transcription/types.js";
+import {
+  assertPublicHostnameOrIp,
+  canonicalizeSourceUrl,
+  classifyUrl,
+  parseHttpUrl,
+} from "../utils/url.js";
 import type { ExtractionResult, StageCallback } from "./types.js";
 import type { MediaDownloader, VideoMetadata } from "./ytdlp.js";
 
@@ -16,9 +22,28 @@ export interface VideoExtractOptions {
 
 const MIN_USEFUL_TEXT_CHARS = 20;
 
-function toSourceMetadata(url: URL, video: VideoMetadata): RecipeSourceMetadata {
+function resolveCanonicalVideoUrl(url: URL, video: VideoMetadata): string {
+  if (video.webpageUrl !== undefined) {
+    try {
+      const parsedCandidate = parseHttpUrl(video.webpageUrl);
+      assertPublicHostnameOrIp(parsedCandidate);
+      if (
+        !parsedCandidate.username &&
+        !parsedCandidate.password &&
+        classifyUrl(parsedCandidate) === classifyUrl(url)
+      ) {
+        return canonicalizeSourceUrl(parsedCandidate);
+      }
+    } catch {
+      // Ignore malformed, non-HTTP, or non-public metadata URLs and fall back to submitted URL.
+    }
+  }
+  return canonicalizeSourceUrl(url);
+}
+
+function toSourceMetadata(sourceUrl: string, video: VideoMetadata): RecipeSourceMetadata {
   const meta: RecipeSourceMetadata = {
-    url: video.webpageUrl ?? url.href,
+    url: sourceUrl,
   };
   if (video.title !== undefined) meta.title = video.title;
   if (video.thumbnail !== undefined) meta.image = video.thumbnail;
@@ -51,8 +76,8 @@ export class VideoRecipeExtractor {
     signal?.throwIfAborted();
     options?.onStage?.("fetching_metadata", "Fetching video metadata");
     const metadata = await this.downloader.fetchMetadata(url.href, signal);
-    const sourceMeta = toSourceMetadata(url, metadata);
-    const sourceUrl = sourceMeta.url ?? url.href;
+    const sourceUrl = resolveCanonicalVideoUrl(url, metadata);
+    const sourceMeta = toSourceMetadata(sourceUrl, metadata);
 
     let partialDescriptionRecipe: SchemaOrgRecipe | undefined;
 

@@ -169,7 +169,10 @@ export function extractRecipeJsonLd(html: string, sourceUrl?: string): SchemaOrg
       name,
     };
 
-    if (normalized.url === undefined && sourceUrl !== undefined) {
+    if (
+      (typeof normalized.url !== "string" || normalized.url.trim().length === 0) &&
+      sourceUrl !== undefined
+    ) {
       normalized.url = sourceUrl;
     }
 

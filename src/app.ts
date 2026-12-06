@@ -186,12 +186,16 @@ function buildSubmitUrlInput(
   };
 }
 
+function isSafeHeaderValue(value: string): boolean {
+  return /^[\x20-\x7E]+$/.test(value);
+}
+
 function cachedResultResponse(c: Context, result: ExtractionResult): Response {
   const headers: Record<string, string> = {
     "X-Extraction-Method": result.method,
     "X-Cache": (result.cacheStatus ?? "hit").toUpperCase(),
   };
-  if (result.sourceUrl !== undefined) {
+  if (result.sourceUrl !== undefined && isSafeHeaderValue(result.sourceUrl)) {
     headers["X-Source-Url"] = result.sourceUrl;
   }
 
@@ -199,6 +203,7 @@ function cachedResultResponse(c: Context, result: ExtractionResult): Response {
     {
       status: "completed",
       stage: "completed",
+      ...(result.sourceUrl !== undefined ? { sourceUrl: result.sourceUrl } : {}),
       result,
     },
     200,

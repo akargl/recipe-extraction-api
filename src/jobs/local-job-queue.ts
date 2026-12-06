@@ -1,6 +1,7 @@
 import { AppError } from "../errors.js";
 import type { RecipeExtractionService } from "../extractors/service.js";
 import type { ExtractionResult, ExtractionStage } from "../extractors/types.js";
+import { canonicalizeSourceUrl, tryCanonicalizeSourceUrl } from "../utils/url.js";
 import { prepareUrlSubmission } from "./submission.js";
 import {
   DEFAULT_JOB_OWNER_ID,
@@ -653,8 +654,37 @@ export class LocalExtractionJobQueue implements ExtractionJobQueue {
   }
 
   private async toSnapshot(job: ExtractionJob): Promise<JobSnapshot> {
-    const sourceUrl =
-      job.result?.sourceUrl ?? (job.input.kind === "url" ? job.input.url : undefined);
+    const inputSourceUrl =
+      job.input.kind === "url" ? tryCanonicalizeSourceUrl(job.input.url) : undefined;
+    let result = job.result;
+    if (result !== undefined) {
+      if (result.sourceUrl !== undefined) {
+        let canonical: string;
+        try {
+          canonical = canonicalizeSourceUrl(result.sourceUrl);
+        } catch {
+          canonical = inputSourceUrl ?? result.sourceUrl;
+        }
+        if (canonical !== result.sourceUrl) {
+          const recipe =
+            result.recipe.url === result.sourceUrl
+              ? { ...result.recipe, url: canonical }
+              : result.recipe;
+          result = {
+            ...result,
+            recipe,
+            sourceUrl: canonical,
+          };
+        }
+      } else if (inputSourceUrl !== undefined) {
+        result = {
+          ...result,
+          sourceUrl: inputSourceUrl,
+        };
+      }
+    }
+
+    const sourceUrl = result?.sourceUrl ?? inputSourceUrl;
     const queuePosition =
       job.status === "queued" ? await this.store.getQueuePosition(job.id, job.lane) : undefined;
 
@@ -672,7 +702,7 @@ export class LocalExtractionJobQueue implements ExtractionJobQueue {
       ...(job.completedAt !== undefined
         ? { completedAt: new Date(job.completedAt).toISOString() }
         : {}),
-      ...(job.result !== undefined ? { result: job.result } : {}),
+      ...(result !== undefined ? { result } : {}),
       ...(job.error !== undefined ? { error: job.error } : {}),
       statusUrl: `/jobs/${job.id}`,
       eventsUrl: `/jobs/${job.id}/events`,

@@ -32,18 +32,26 @@ const TRACKING_QUERY_PARAMS = new Set([
   "mc_eid",
   "igsh",
   "igshid",
+  "ig_rid",
   "si",
   "ref_src",
   "ref_url",
   "spm",
+  "ttclid",
+  "twclid",
+  "yclid",
   "_ga",
   "_gl",
 ]);
 
+function normalizedHostname(url: URL): string {
+  return url.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+}
+
 function extractYouTubeVideoId(url: URL): string | undefined {
-  const host = url.hostname.toLowerCase();
+  const host = normalizedHostname(url);
   if (host === "youtu.be" || host === "www.youtu.be") {
-    const match = /^\/([^/]+)/.exec(url.pathname);
+    const match = /^\/([^/]+)\/?$/.exec(url.pathname);
     return match?.[1]?.trim() || undefined;
   }
 
@@ -52,16 +60,11 @@ function extractYouTubeVideoId(url: URL): string | undefined {
     return videoId || undefined;
   }
 
-  const pathMatch = /^\/(?:shorts|embed|live|v)\/([^/]+)/.exec(url.pathname);
+  const pathMatch = /^\/(?:shorts|embed|live|v)\/([^/]+)\/?$/.exec(url.pathname);
   return pathMatch?.[1]?.trim() || undefined;
 }
 
-/**
- * Produces a canonical URL string suitable for persistent cache keys.
- * Strips fragments and tracking parameters, sorts remaining query parameters,
- * and normalizes common YouTube and Instagram URL variants.
- */
-export function normalizeUrlForCache(url: URL): string {
+function normalizeUrlCore(url: URL, options: { stripTrailingSlash: boolean }): string {
   const kind = classifyUrl(url);
 
   if (kind === "youtube") {
@@ -73,7 +76,7 @@ export function normalizeUrlForCache(url: URL): string {
     }
   }
 
-  if (kind === "instagram") {
+  if (kind === "instagram" && !/^\/share\//i.test(url.pathname)) {
     const match = /^\/(?:[^/]+\/)?(p|reel|reels|tv)\/([^/]+)\/?$/i.exec(url.pathname);
     if (match?.[1] && match[2]) {
       const rawKind = match[1].toLowerCase();
@@ -105,10 +108,42 @@ export function normalizeUrlForCache(url: URL): string {
   }
 
   if (normalized.pathname.length > 1) {
-    normalized.pathname = normalized.pathname.replace(/\/+$/, "") || "/";
+    normalized.pathname = options.stripTrailingSlash
+      ? normalized.pathname.replace(/\/+$/, "") || "/"
+      : normalized.pathname.replace(/\/{2,}$/, "/");
   }
 
   return normalized.href;
+}
+
+/**
+ * Produces a clean, canonical source URL string suitable for API responses and recipe provenance.
+ * Strips fragments and tracking parameters, sorts remaining query parameters, and normalizes
+ * common YouTube and Instagram URL variants while preserving a webpage's trailing slash.
+ */
+export function canonicalizeSourceUrl(url: URL | string): string {
+  const parsed = typeof url === "string" ? parseHttpUrl(url) : url;
+  return normalizeUrlCore(parsed, { stripTrailingSlash: false });
+}
+
+/**
+ * Best-effort wrapper around canonicalizeSourceUrl that returns the original value
+ * if it is not a valid HTTP(S) URL.
+ */
+export function tryCanonicalizeSourceUrl(raw: string): string {
+  try {
+    return canonicalizeSourceUrl(raw);
+  } catch {
+    return raw;
+  }
+}
+
+/**
+ * Produces a canonical URL string suitable for persistent cache keys and job deduplication.
+ * Applies canonical source URL normalization and strips trailing slashes on non-root web paths.
+ */
+export function normalizeUrlForCache(url: URL): string {
+  return normalizeUrlCore(url, { stripTrailingSlash: true });
 }
 
 export function parseHttpUrl(raw: string): URL {
@@ -131,7 +166,7 @@ export function parseHttpUrl(raw: string): URL {
 }
 
 export function classifyUrl(url: URL): UrlSourceKind {
-  const host = url.hostname.toLowerCase();
+  const host = normalizedHostname(url);
   if (YOUTUBE_HOSTS.has(host)) {
     return "youtube";
   }

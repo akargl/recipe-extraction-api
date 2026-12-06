@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   assertPublicUrl,
+  canonicalizeSourceUrl,
   classifyUrl,
   isPrivateIp,
   normalizeUrlForCache,
   parseHttpUrl,
+  tryCanonicalizeSourceUrl,
 } from "../src/utils/url.js";
 
 describe("URL utilities", () => {
@@ -76,5 +78,46 @@ describe("URL utilities", () => {
     expect(normalizeUrlForCache(parseHttpUrl("https://example.com/recipe?id=1"))).not.toBe(
       normalizeUrlForCache(parseHttpUrl("https://example.com/recipe?id=2")),
     );
+  });
+
+  it("canonicalizes source URLs for responses while preserving webpage trailing slashes and Instagram share paths", () => {
+    expect(
+      canonicalizeSourceUrl(
+        "https://www.instagram.com/reel/Dez7g_wTlum/?utm_source=ig_web_copy_link&cnvx=abc&avpt=xyz",
+      ),
+    ).toBe("https://www.instagram.com/reel/Dez7g_wTlum/");
+
+    expect(canonicalizeSourceUrl("https://youtu.be/bG8KpOvN5V8?si=share123")).toBe(
+      "https://www.youtube.com/watch?v=bG8KpOvN5V8",
+    );
+
+    // Does not misinterpret /share/reel/<token> as a username segment
+    expect(
+      canonicalizeSourceUrl("https://www.instagram.com/share/reel/BAJ123?utm_source=ig_share"),
+    ).toBe("https://www.instagram.com/share/reel/BAJ123");
+
+    // Does not treat multi-segment youtu.be paths as a video ID
+    expect(canonicalizeSourceUrl("https://youtu.be/something/else?si=abc")).toBe(
+      "https://youtu.be/something/else",
+    );
+
+    // Trailing-dot hostnames still classify and canonicalize
+    expect(canonicalizeSourceUrl("https://www.youtube.com./watch?v=bG8KpOvN5V8&si=123")).toBe(
+      "https://www.youtube.com/watch?v=bG8KpOvN5V8",
+    );
+
+    // Preserves webpage trailing slash while stripping tracking params and fragments
+    expect(
+      canonicalizeSourceUrl(
+        "HTTPS://WWW.Example.COM/recipes/cake/?utm_source=ig&fbclid=123&b=2&a=1#recipe-card",
+      ),
+    ).toBe("https://www.example.com/recipes/cake/?a=1&b=2");
+
+    // Collapses redundant trailing slashes to a single slash
+    expect(canonicalizeSourceUrl("https://example.com/recipes/cake///")).toBe(
+      "https://example.com/recipes/cake/",
+    );
+
+    expect(tryCanonicalizeSourceUrl("not-a-url")).toBe("not-a-url");
   });
 });
