@@ -40,7 +40,7 @@ pnpm build && pnpm start
 
 ## Authentication & Job Ownership
 
-All `/jobs/*` endpoints support API key authentication (`GET /health` remains public):
+All `/jobs/*` endpoints support API key authentication (`GET /health`, `GET /openapi.json`, and `GET /docs` remain public):
 - Configure `API_KEYS` as comma-separated `<keyId>:<secret>` pairs (secrets must be at least 16 characters and cannot contain `,`; surrounding whitespace is trimmed). When `API_KEYS` is set, authentication is enabled automatically (or enforce fail-closed startup with `AUTH_ENABLED=true`).
 - Send the key via `Authorization: Bearer <secret>` or `X-API-Key: <secret>`.
 - Optionally forward `X-User-Id: <end-user-id>` from your trusted backend to scope jobs and URL deduplication per end-user (`owner_id` = `key:<keyId>:user:<userId>`). Key holders are trusted to assert any `X-User-Id` (and when auth is disabled, `X-User-Id` is advisory only).
@@ -51,6 +51,10 @@ All `/jobs/*` endpoints support API key authentication (`GET /health` remains pu
 
 ### `GET /health`
 Returns server status, active LLM / transcription providers, cache backend, and live job queue stats (configured per-lane concurrency, backpressure limits, and queued/running counts).
+
+### `GET /openapi.json` & `GET /docs`
+- `GET /openapi.json` serves the live OpenAPI 3.1.0 specification (also checked in at [`openapi.json`](./openapi.json); regenerate after API changes with `pnpm openapi:generate`).
+- `GET /docs` serves interactive API documentation (Scalar API Reference) backed by `/openapi.json`.
 
 ### `POST /jobs/extract/url`
 Submit a website, Instagram post/reel, or YouTube video URL for asynchronous recipe extraction:

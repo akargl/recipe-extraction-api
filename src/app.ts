@@ -1,7 +1,7 @@
 import { Hono, type Context } from "hono";
 import { logger } from "hono/logger";
 import { streamSSE } from "hono/streaming";
-import { z } from "zod";
+import type { z } from "zod";
 import {
   ApiKeyAuthenticator,
   createAuthMiddleware,
@@ -27,31 +27,13 @@ import {
 } from "./jobs/types.js";
 import { createLlmModel } from "./llm/factory.js";
 import { LlmRecipeExtractor } from "./llm/recipe-extractor.js";
+import { openApiDocument, renderApiDocsHtml } from "./openapi.js";
+import {
+  extractTextBodySchema,
+  extractUrlBodySchema,
+  type ExtractUrlBody,
+} from "./schema/requests.js";
 import { createTranscriber } from "./transcription/factory.js";
-
-const extractUrlBodySchema = z
-  .object({
-    url: z.string().trim().min(1, '"url" must not be empty.'),
-    language: z
-      .string()
-      .trim()
-      .regex(/^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})?$|^auto$/, "Invalid language code.")
-      .optional(),
-    skipCache: z.boolean().optional(),
-  })
-  .strict();
-
-type ExtractUrlBody = z.infer<typeof extractUrlBodySchema>;
-
-const extractTextBodySchema = z
-  .object({
-    text: z
-      .string()
-      .trim()
-      .min(1, '"text" must not be empty.')
-      .max(100_000, '"text" must not exceed 100,000 characters.'),
-  })
-  .strict();
 
 export interface AppDependencies {
   jobQueue: ExtractionJobQueue;
@@ -243,6 +225,14 @@ export function createApp(deps: AppDependencies): Hono<AppEnv> {
       ...(deps.auth !== undefined ? { auth: { enabled: authenticator.enabled } } : {}),
       jobs: jobStats,
     });
+  });
+
+  app.get("/openapi.json", (c) => {
+    return c.json(openApiDocument, 200);
+  });
+
+  app.get("/docs", (c) => {
+    return c.html(renderApiDocsHtml("/openapi.json"), 200);
   });
 
   app.use("/jobs/*", createAuthMiddleware(authenticator));

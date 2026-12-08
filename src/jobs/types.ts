@@ -94,7 +94,14 @@ export interface JobSnapshot {
   eventsUrl: string;
 }
 
-export type JobEventType = "snapshot" | "stage" | "completed" | "failed" | "cancelled";
+export const JOB_EVENT_TYPES = [
+  "snapshot",
+  "stage",
+  "completed",
+  "failed",
+  "cancelled",
+] as const;
+export type JobEventType = (typeof JOB_EVENT_TYPES)[number];
 
 export interface JobEvent {
   id: string;

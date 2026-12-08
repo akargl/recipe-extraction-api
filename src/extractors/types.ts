@@ -25,7 +25,8 @@ export type ExtractionStage = (typeof EXTRACTION_STAGES)[number];
 
 export type StageCallback = (stage: ExtractionStage, detail?: string) => void;
 
-export type CacheStatus = "hit" | "miss" | "bypass";
+export const CACHE_STATUSES = ["hit", "miss", "bypass"] as const;
+export type CacheStatus = (typeof CACHE_STATUSES)[number];
 
 export interface ExtractionResult {
   recipe: SchemaOrgRecipe;

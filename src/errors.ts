@@ -1,21 +1,24 @@
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 
-export type ErrorCode =
-  | "INVALID_REQUEST"
-  | "INVALID_URL"
-  | "UNAUTHORIZED"
-  | "FETCH_FAILED"
-  | "FETCH_BLOCKED"
-  | "NO_RECIPE_FOUND"
-  | "TRANSCRIPTION_FAILED"
-  | "VIDEO_EXTRACTION_FAILED"
-  | "LLM_ERROR"
-  | "QUEUE_FULL"
-  | "SERVICE_UNAVAILABLE"
-  | "JOB_NOT_FOUND"
-  | "JOB_NOT_CANCELLABLE"
-  | "CONFIGURATION_ERROR"
-  | "INTERNAL_ERROR";
+export const ERROR_CODES = [
+  "INVALID_REQUEST",
+  "INVALID_URL",
+  "UNAUTHORIZED",
+  "FETCH_FAILED",
+  "FETCH_BLOCKED",
+  "NO_RECIPE_FOUND",
+  "TRANSCRIPTION_FAILED",
+  "VIDEO_EXTRACTION_FAILED",
+  "LLM_ERROR",
+  "QUEUE_FULL",
+  "SERVICE_UNAVAILABLE",
+  "JOB_NOT_FOUND",
+  "JOB_NOT_CANCELLABLE",
+  "CONFIGURATION_ERROR",
+  "INTERNAL_ERROR",
+] as const;
+
+export type ErrorCode = (typeof ERROR_CODES)[number];
 
 export class AppError extends Error {
   readonly code: ErrorCode;
