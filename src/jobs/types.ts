@@ -1,12 +1,18 @@
-import type { ErrorCode } from "../errors.js";
+import { z } from "zod/v4";
+import { errorCodeSchema } from "../errors.js";
 import {
   EXTRACTION_STAGES,
+  extractionResultSchema,
   type ExtractionResult,
   type ExtractionStage,
 } from "../extractors/types.js";
 
 export const JOB_LANES = ["text", "webpage", "video"] as const;
-export type JobLane = (typeof JOB_LANES)[number];
+export const jobLaneSchema = z.enum(JOB_LANES).meta({
+  id: "JobLane",
+  description: "Worker lane governing concurrency and queue limits for the job.",
+});
+export type JobLane = z.infer<typeof jobLaneSchema>;
 
 export const JOB_STATUSES = [
   "queued",
@@ -15,7 +21,11 @@ export const JOB_STATUSES = [
   "failed",
   "cancelled",
 ] as const;
-export type JobStatus = (typeof JOB_STATUSES)[number];
+export const jobStatusSchema = z.enum(JOB_STATUSES).meta({
+  id: "JobStatus",
+  description: "Lifecycle status of an extraction job.",
+});
+export type JobStatus = z.infer<typeof jobStatusSchema>;
 
 export const JOB_STAGES = [
   "queued",
@@ -24,7 +34,11 @@ export const JOB_STAGES = [
   "failed",
   "cancelled",
 ] as const;
-export type JobStage = (typeof JOB_STAGES)[number];
+export const jobStageSchema = z.enum(JOB_STAGES).meta({
+  id: "JobStage",
+  description: "Fine-grained pipeline execution stage of an extraction job.",
+});
+export type JobStage = z.infer<typeof jobStageSchema>;
 
 export function isTerminalJobStatus(status: JobStatus): boolean {
   return status === "completed" || status === "failed" || status === "cancelled";
@@ -43,12 +57,24 @@ export type JobInput =
       text: string;
     };
 
-export interface JobError {
-  code: ErrorCode;
-  message: string;
-  status: number;
-  details?: Record<string, unknown>;
-}
+export const jobErrorSchema = z
+  .object({
+    code: errorCodeSchema,
+    message: z.string(),
+    status: z
+      .int()
+      .min(400)
+      .max(599)
+      .describe("Semantic HTTP status code corresponding to the failure.")
+      .meta({ examples: [422, 502] }),
+    details: z.record(z.string(), z.unknown()).optional(),
+  })
+  .meta({
+    id: "JobError",
+    description: "Structured error attached to a failed extraction job.",
+  });
+
+export type JobError = z.infer<typeof jobErrorSchema>;
 
 export const DEFAULT_JOB_OWNER_ID = "anon";
 
@@ -76,23 +102,51 @@ export interface ExtractionJob {
 /**
  * Public API representation of a job returned by polling endpoints and SSE events.
  */
-export interface JobSnapshot {
-  id: string;
-  lane: JobLane;
-  status: JobStatus;
-  stage: JobStage;
-  stageDetail?: string;
-  queuePosition?: number;
-  sourceUrl?: string;
-  createdAt: string;
-  updatedAt: string;
-  startedAt?: string;
-  completedAt?: string;
-  result?: ExtractionResult;
-  error?: JobError;
-  statusUrl: string;
-  eventsUrl: string;
-}
+export const jobSnapshotSchema = z
+  .object({
+    id: z
+      .string()
+      .describe("Unique job identifier.")
+      .meta({ examples: ["job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b"] }),
+    lane: jobLaneSchema,
+    status: jobStatusSchema,
+    stage: jobStageSchema,
+    stageDetail: z
+      .string()
+      .describe("Optional human-readable detail for the current pipeline stage.")
+      .optional(),
+    queuePosition: z
+      .int()
+      .min(1)
+      .describe("1-based FIFO position within the job's lane while status is `queued`.")
+      .optional(),
+    sourceUrl: z
+      .url()
+      .describe(
+        "Normalized source URL for URL jobs; updates to the resolved canonical URL upon completion.",
+      )
+      .optional(),
+    createdAt: z.iso.datetime(),
+    updatedAt: z.iso.datetime(),
+    startedAt: z.iso.datetime().optional(),
+    completedAt: z.iso.datetime().optional(),
+    result: extractionResultSchema.optional(),
+    error: jobErrorSchema.optional(),
+    statusUrl: z
+      .string()
+      .describe("Relative URL for polling this job.")
+      .meta({ examples: ["/jobs/job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b"] }),
+    eventsUrl: z
+      .string()
+      .describe("Relative URL for streaming SSE updates for this job.")
+      .meta({ examples: ["/jobs/job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b/events"] }),
+  })
+  .meta({
+    id: "JobSnapshot",
+    description: "Public representation of an asynchronous extraction job.",
+  });
+
+export type JobSnapshot = z.infer<typeof jobSnapshotSchema>;
 
 export const JOB_EVENT_TYPES = [
   "snapshot",
@@ -101,6 +155,7 @@ export const JOB_EVENT_TYPES = [
   "failed",
   "cancelled",
 ] as const;
+
 export type JobEventType = (typeof JOB_EVENT_TYPES)[number];
 
 export interface JobEvent {
@@ -112,16 +167,39 @@ export interface JobEvent {
 
 export type JobConcurrencyConfig = Record<JobLane, number>;
 
-export interface QueueStats {
-  backend: string;
-  concurrency: JobConcurrencyConfig;
-  maxQueueSize: number;
-  maxQueueSizePerLane?: Partial<Record<JobLane, number>>;
-  queued: Record<JobLane, number>;
-  running: Record<JobLane, number>;
-  totalQueued: number;
-  totalRunning: number;
-}
+export const laneCountsSchema = z
+  .object({
+    text: z.int().min(0),
+    webpage: z.int().min(0),
+    video: z.int().min(0),
+  })
+  .meta({ id: "LaneCounts" });
+
+export const laneLimitsSchema = z
+  .object({
+    text: z.int().min(1).optional(),
+    webpage: z.int().min(1).optional(),
+    video: z.int().min(1).optional(),
+  })
+  .meta({
+    id: "LaneLimits",
+    description: "Optional per-lane queue size caps.",
+  });
+
+export const queueStatsSchema = z
+  .object({
+    backend: z.string().meta({ examples: ["sqlite"] }),
+    concurrency: laneCountsSchema,
+    maxQueueSize: z.int().min(1),
+    maxQueueSizePerLane: laneLimitsSchema.optional(),
+    queued: laneCountsSchema,
+    running: laneCountsSchema,
+    totalQueued: z.int().min(0),
+    totalRunning: z.int().min(0),
+  })
+  .meta({ id: "QueueStats" });
+
+export type QueueStats = z.infer<typeof queueStatsSchema>;
 
 export interface EnqueueJobParams {
   ownerId: string;

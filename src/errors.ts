@@ -1,4 +1,5 @@
 import type { ContentfulStatusCode } from "hono/utils/http-status";
+import { z } from "zod/v4";
 
 export const ERROR_CODES = [
   "INVALID_REQUEST",
@@ -18,7 +19,40 @@ export const ERROR_CODES = [
   "INTERNAL_ERROR",
 ] as const;
 
-export type ErrorCode = (typeof ERROR_CODES)[number];
+export const errorCodeSchema = z.enum(ERROR_CODES).meta({
+  id: "ErrorCode",
+  description: "Machine-readable application error code.",
+});
+
+export type ErrorCode = z.infer<typeof errorCodeSchema>;
+
+export const API_ERROR_CODES = [...ERROR_CODES, "NOT_FOUND"] as const;
+
+export const apiErrorCodeSchema = z.enum(API_ERROR_CODES).meta({
+  id: "ApiErrorCode",
+  description:
+    "Machine-readable HTTP API error code (including `NOT_FOUND` for unmatched routes).",
+});
+
+export type ApiErrorCode = z.infer<typeof apiErrorCodeSchema>;
+
+export const errorDetailSchema = z
+  .object({
+    code: apiErrorCodeSchema,
+    message: z.string(),
+    details: z.record(z.string(), z.unknown()).optional(),
+  })
+  .meta({ id: "ErrorDetail" });
+
+export type ErrorDetail = z.infer<typeof errorDetailSchema>;
+
+export const errorResponseSchema = z
+  .object({
+    error: errorDetailSchema,
+  })
+  .meta({ id: "ErrorResponse" });
+
+export type ErrorResponse = z.infer<typeof errorResponseSchema>;
 
 export class AppError extends Error {
   readonly code: ErrorCode;

@@ -1,16 +1,22 @@
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createApp } from "../src/app.js";
+import { createApp, generateOpenApiDocument } from "../src/app.js";
 import { USER_ID_PATTERN } from "../src/auth/api-key.js";
-import { ERROR_CODES } from "../src/errors.js";
+import { API_ERROR_CODES, ERROR_CODES, errorResponseSchema } from "../src/errors.js";
+import { extractRecipeJsonLd } from "../src/extractors/json-ld.js";
 import type { RecipeExtractionService } from "../src/extractors/service.js";
 import { CACHE_STATUSES, EXTRACTION_METHODS, type ExtractionResult } from "../src/extractors/types.js";
 import { LocalExtractionJobQueue } from "../src/jobs/local-job-queue.js";
 import { SqliteJobQueueStore } from "../src/jobs/sqlite-job-store.js";
-import { JOB_EVENT_TYPES, JOB_LANES, JOB_STAGES, JOB_STATUSES } from "../src/jobs/types.js";
-import { openApiDocument } from "../src/openapi.js";
-import { LANGUAGE_CODE_PATTERN, MAX_EXTRACT_TEXT_LENGTH } from "../src/schema/requests.js";
+import { JOB_LANES, JOB_STAGES, JOB_STATUSES, jobSnapshotSchema } from "../src/jobs/types.js";
+import { schemaOrgRecipeSchema } from "../src/schema/recipe.js";
+import {
+  cachedExtractionResponseSchema,
+  healthResponseSchema,
+  LANGUAGE_CODE_PATTERN,
+  MAX_EXTRACT_TEXT_LENGTH,
+} from "../src/schema/requests.js";
 
 function collectRefs(node: unknown, refs: string[] = []): string[] {
   if (Array.isArray(node)) {
@@ -50,11 +56,6 @@ function resolveJsonPointer(doc: unknown, ref: string): unknown {
   return current;
 }
 
-function getSchemaRequiredKeys(schemaName: string): string[] {
-  const schema = openApiDocument.components.schemas[schemaName] as { required?: string[] } | undefined;
-  return schema?.required ?? [];
-}
-
 const cleanups: Array<() => Promise<void> | void> = [];
 
 afterEach(async () => {
@@ -64,15 +65,16 @@ afterEach(async () => {
   }
 });
 
-describe("OpenAPI 3.1 specification", () => {
-  it("defines valid metadata, unique operationIds, and resolves every $ref", async () => {
+describe("OpenAPI 3.1 specification (hono-openapi + zod/v4)", () => {
+  it("generates valid metadata, unique operationIds, hides /docs, and resolves every $ref", async () => {
+    const doc = await generateOpenApiDocument();
     const pkg = JSON.parse(
       await readFile(resolve(process.cwd(), "package.json"), "utf8"),
     ) as { version: string };
 
-    expect(openApiDocument.openapi).toBe("3.1.0");
-    expect(openApiDocument.info.version).toBe(pkg.version);
-    expect(Object.keys(openApiDocument.paths).sort()).toEqual([
+    expect(doc.openapi).toBe("3.1.0");
+    expect(doc.info.version).toBe(pkg.version);
+    expect(Object.keys(doc.paths).sort()).toEqual([
       "/health",
       "/jobs/extract/text",
       "/jobs/extract/url",
@@ -83,7 +85,8 @@ describe("OpenAPI 3.1 specification", () => {
 
     const operationIds = new Set<string>();
     const httpMethods = new Set(["get", "post", "put", "patch", "delete", "head", "options"]);
-    for (const pathItem of Object.values(openApiDocument.paths)) {
+    for (const pathItem of Object.values(doc.paths)) {
+      if (!pathItem) continue;
       for (const [method, op] of Object.entries(pathItem)) {
         if (!httpMethods.has(method)) continue;
         const operation = op as { operationId?: string; responses?: Record<string, unknown> };
@@ -94,25 +97,25 @@ describe("OpenAPI 3.1 specification", () => {
       }
     }
 
-    const refs = collectRefs(openApiDocument);
+    const refs = collectRefs(doc);
     expect(refs.length).toBeGreaterThan(0);
     for (const ref of refs) {
-      expect(resolveJsonPointer(openApiDocument, ref), `Unresolved $ref: ${ref}`).toBeDefined();
+      expect(resolveJsonPointer(doc, ref), `Unresolved $ref: ${ref}`).toBeDefined();
     }
   });
 
-  it("stays in sync with runtime enums, validation constraints, and static openapi.json", async () => {
-    const schemas = openApiDocument.components.schemas as Record<string, Record<string, unknown>>;
-    const parameters = openApiDocument.components.parameters as Record<string, Record<string, unknown>>;
+  it("derives component schemas from Zod v4 and stays in sync with static openapi.json", async () => {
+    const doc = await generateOpenApiDocument();
+    const schemas = (doc.components?.schemas ?? {}) as Record<string, Record<string, unknown>>;
+    const parameters = (doc.components?.parameters ?? {}) as Record<string, Record<string, unknown>>;
 
     expect(schemas.JobLane?.enum).toEqual([...JOB_LANES]);
     expect(schemas.JobStatus?.enum).toEqual([...JOB_STATUSES]);
     expect(schemas.JobStage?.enum).toEqual([...JOB_STAGES]);
-    expect(schemas.JobEventType?.enum).toEqual([...JOB_EVENT_TYPES]);
     expect(schemas.ExtractionMethod?.enum).toEqual([...EXTRACTION_METHODS]);
     expect(schemas.CacheStatus?.enum).toEqual([...CACHE_STATUSES]);
     expect(schemas.ErrorCode?.enum).toEqual([...ERROR_CODES]);
-    expect(schemas.ApiErrorCode?.enum).toEqual([...ERROR_CODES, "NOT_FOUND"]);
+    expect(schemas.ApiErrorCode?.enum).toEqual([...API_ERROR_CODES]);
 
     const userIdSchema = parameters.XUserIdHeader?.schema as { pattern?: string };
     expect(userIdSchema.pattern).toBe(USER_ID_PATTERN.source);
@@ -126,10 +129,10 @@ describe("OpenAPI 3.1 specification", () => {
     const staticSpec = JSON.parse(
       await readFile(resolve(process.cwd(), "openapi.json"), "utf8"),
     ) as unknown;
-    expect(staticSpec).toEqual(openApiDocument);
+    expect(staticSpec).toEqual(doc);
   });
 
-  it("serves GET /openapi.json and GET /docs publicly when auth is enabled and matches live responses", async () => {
+  it("serves GET /openapi.json and GET /docs publicly and validates live responses against Zod schemas", async () => {
     const sampleResult: ExtractionResult = {
       recipe: {
         "@context": "https://schema.org",
@@ -180,11 +183,12 @@ describe("OpenAPI 3.1 specification", () => {
       enableLogger: false,
     });
 
-    // Public OpenAPI JSON endpoint
+    // Public OpenAPI JSON endpoint matches generated spec
+    const expectedSpec = await generateOpenApiDocument();
     const specRes = await app.request("/openapi.json");
     expect(specRes.status).toBe(200);
     expect(specRes.headers.get("content-type")).toContain("application/json");
-    expect(await specRes.json()).toEqual(openApiDocument);
+    expect(await specRes.json()).toEqual(expectedSpec);
 
     // Public interactive docs endpoint
     const docsRes = await app.request("/docs");
@@ -193,20 +197,52 @@ describe("OpenAPI 3.1 specification", () => {
     const docsHtml = await docsRes.text();
     expect(docsHtml).toContain('data-url="/openapi.json"');
 
-    // Health response conforms to documented required fields
+    // Health response parses strictly against healthResponseSchema
     const healthRes = await app.request("/health");
     expect(healthRes.status).toBe(200);
-    const healthBody = (await healthRes.json()) as Record<string, unknown>;
-    for (const key of getSchemaRequiredKeys("HealthResponse")) {
-      expect(healthBody).toHaveProperty(key);
-    }
+    expect(healthResponseSchema.safeParse(await healthRes.json()).success).toBe(true);
 
     const authHeaders = {
       "Content-Type": "application/json",
       Authorization: "Bearer super-secret-api-key-12345",
     };
 
-    // Cached URL response conforms to CachedExtractionResponse
+    // Malformed and empty JSON bodies return structured 400 INVALID_REQUEST with stable message
+    for (const badBody of ["{not-valid-json", ""]) {
+      const malformedRes = await app.request("/jobs/extract/url", {
+        method: "POST",
+        headers: authHeaders,
+        body: badBody,
+      });
+      expect(malformedRes.status).toBe(400);
+      const malformedParsed = errorResponseSchema.parse(await malformedRes.json());
+      expect(malformedParsed.error.code).toBe("INVALID_REQUEST");
+      expect(malformedParsed.error.message).toBe("Request body must be valid JSON.");
+    }
+
+    // Non-object JSON roots and unknown keys return 400 INVALID_REQUEST with issues
+    for (const invalidJson of ["null", "[]", "1", JSON.stringify({ text: "flour", extra: true })]) {
+      const invalidRes = await app.request("/jobs/extract/text", {
+        method: "POST",
+        headers: authHeaders,
+        body: invalidJson,
+      });
+      expect(invalidRes.status).toBe(400);
+      const parsedErr = errorResponseSchema.parse(await invalidRes.json());
+      expect(parsedErr.error.code).toBe("INVALID_REQUEST");
+      expect(parsedErr.error.details?.issues).toBeDefined();
+    }
+
+    // Valid JSON submitted without Content-Type: application/json continues to work
+    const noContentTypeRes = await app.request("/jobs/extract/text", {
+      method: "POST",
+      headers: { Authorization: "Bearer super-secret-api-key-12345" },
+      body: JSON.stringify({ text: "200g flour and 2 eggs" }),
+    });
+    expect(noContentTypeRes.status).toBe(202);
+    expect(jobSnapshotSchema.safeParse(await noContentTypeRes.json()).success).toBe(true);
+
+    // Cached URL response parses against cachedExtractionResponseSchema
     const cachedRes = await app.request("/jobs/extract/url", {
       method: "POST",
       headers: authHeaders,
@@ -215,12 +251,9 @@ describe("OpenAPI 3.1 specification", () => {
     expect(cachedRes.status).toBe(200);
     expect(cachedRes.headers.get("x-cache")).toBe("HIT");
     expect(cachedRes.headers.get("x-extraction-method")).toBe("json-ld");
-    const cachedBody = (await cachedRes.json()) as Record<string, unknown>;
-    for (const key of getSchemaRequiredKeys("CachedExtractionResponse")) {
-      expect(cachedBody).toHaveProperty(key);
-    }
+    expect(cachedExtractionResponseSchema.safeParse(await cachedRes.json()).success).toBe(true);
 
-    // Queued URL response conforms to JobSnapshot
+    // Queued URL response parses against jobSnapshotSchema
     const queuedRes = await app.request("/jobs/extract/url", {
       method: "POST",
       headers: authHeaders,
@@ -228,17 +261,40 @@ describe("OpenAPI 3.1 specification", () => {
     });
     expect(queuedRes.status).toBe(202);
     expect(queuedRes.headers.get("location")).toMatch(/^\/jobs\//);
-    const queuedBody = (await queuedRes.json()) as Record<string, unknown>;
-    for (const key of getSchemaRequiredKeys("JobSnapshot")) {
-      expect(queuedBody).toHaveProperty(key);
-    }
+    const queuedJob = jobSnapshotSchema.parse(await queuedRes.json());
 
-    // Error response conforms to ErrorResponse
+    // SSE stream preserves Cache-Control: no-cache, no-transform
+    const sseRes = await app.request(`/jobs/${queuedJob.id}/events`, {
+      headers: { Authorization: "Bearer super-secret-api-key-12345" },
+    });
+    expect(sseRes.status).toBe(200);
+    expect(sseRes.headers.get("cache-control")).toBe("no-cache, no-transform");
+    await sseRes.body?.cancel();
+
+    // Error response parses against errorResponseSchema
     const errRes = await app.request("/jobs/does-not-exist", { headers: authHeaders });
     expect(errRes.status).toBe(404);
-    const errBody = (await errRes.json()) as Record<string, unknown>;
-    for (const key of getSchemaRequiredKeys("ErrorResponse")) {
-      expect(errBody).toHaveProperty(key);
-    }
+    expect(errorResponseSchema.safeParse(await errRes.json()).success).toBe(true);
+  });
+
+  it("validates real-world extracted JSON-LD variants (numeric recipeYield, name-only HowToStep)", () => {
+    const html = `<html><head><script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "Recipe",
+        "name": "Waffles",
+        "recipeYield": 4,
+        "author": { "@type": "Person", "name": "Chef", "sameAs": "https://example.com/chef" },
+        "recipeIngredient": ["200g flour"],
+        "recipeInstructions": [
+          { "@type": "HowToStep", "name": "Mix batter" },
+          { "@type": "HowToSection", "itemListElement": ["Cook in waffle iron"] }
+        ]
+      }
+    </script></head></html>`;
+
+    const extracted = extractRecipeJsonLd(html, "https://example.com/waffles");
+    expect(extracted).toBeDefined();
+    expect(schemaOrgRecipeSchema.safeParse(extracted).success).toBe(true);
   });
 });

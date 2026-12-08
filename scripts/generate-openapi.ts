@@ -1,9 +1,10 @@
 import { writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { openApiDocument } from "../src/openapi.js";
+import { generateOpenApiDocument } from "../src/app.js";
 
 const outputArg = process.argv[2]?.trim() || "openapi.json";
 const targetPath = resolve(process.cwd(), outputArg);
 
-await writeFile(targetPath, `${JSON.stringify(openApiDocument, null, 2)}\n`, "utf8");
-console.log(`Wrote OpenAPI ${openApiDocument.openapi} specification to ${targetPath}`);
+const spec = await generateOpenApiDocument();
+await writeFile(targetPath, `${JSON.stringify(spec, null, 2)}\n`, "utf8");
+console.log(`Wrote OpenAPI ${spec.openapi} specification to ${targetPath}`);

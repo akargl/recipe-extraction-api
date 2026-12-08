@@ -1,4 +1,5 @@
-import type { SchemaOrgRecipe } from "../schema/recipe.js";
+import { z } from "zod/v4";
+import { schemaOrgRecipeSchema } from "../schema/recipe.js";
 
 export const EXTRACTION_METHODS = [
   "json-ld",
@@ -10,7 +11,12 @@ export const EXTRACTION_METHODS = [
   "video-audio-llm",
 ] as const;
 
-export type ExtractionMethod = (typeof EXTRACTION_METHODS)[number];
+export const extractionMethodSchema = z.enum(EXTRACTION_METHODS).meta({
+  id: "ExtractionMethod",
+  description: "Pipeline strategy that produced the extracted recipe.",
+});
+
+export type ExtractionMethod = z.infer<typeof extractionMethodSchema>;
 
 export const EXTRACTION_STAGES = [
   "fetching_page",
@@ -21,16 +27,31 @@ export const EXTRACTION_STAGES = [
   "extracting_recipe",
 ] as const;
 
-export type ExtractionStage = (typeof EXTRACTION_STAGES)[number];
+export const extractionStageSchema = z.enum(EXTRACTION_STAGES);
+
+export type ExtractionStage = z.infer<typeof extractionStageSchema>;
 
 export type StageCallback = (stage: ExtractionStage, detail?: string) => void;
 
 export const CACHE_STATUSES = ["hit", "miss", "bypass"] as const;
-export type CacheStatus = (typeof CACHE_STATUSES)[number];
 
-export interface ExtractionResult {
-  recipe: SchemaOrgRecipe;
-  method: ExtractionMethod;
-  sourceUrl?: string;
-  cacheStatus?: CacheStatus;
-}
+export const cacheStatusSchema = z.enum(CACHE_STATUSES).meta({
+  id: "CacheStatus",
+  description: "Cache status for a URL extraction result.",
+});
+
+export type CacheStatus = z.infer<typeof cacheStatusSchema>;
+
+export const extractionResultSchema = z
+  .object({
+    recipe: schemaOrgRecipeSchema,
+    method: extractionMethodSchema,
+    sourceUrl: z
+      .url()
+      .describe("Canonicalized source URL (present for URL extractions).")
+      .optional(),
+    cacheStatus: cacheStatusSchema.optional(),
+  })
+  .meta({ id: "ExtractionResult" });
+
+export type ExtractionResult = z.infer<typeof extractionResultSchema>;

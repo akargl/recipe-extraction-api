@@ -2,9 +2,9 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Recipe Extraction API",
+    "description": "Asynchronous REST API for extracting recipes from web pages, plain text, Instagram posts/reels, and YouTube videos into standardized `https://schema.org/Recipe` JSON-LD documents.\n\n### Authentication & Ownership\n- `GET /health`, `GET /openapi.json`, and `GET /docs` are public.\n- `/jobs/*` endpoints require an API key via `Authorization: Bearer <secret>` or `X-API-Key: <secret>` whenever server authentication is enabled (`API_KEYS` or `AUTH_ENABLED=true`).\n- Callers may optionally send `X-User-Id` to isolate job visibility, cancellation, and URL deduplication per end-user.",
     "version": "1.0.0",
-    "summary": "Extract structured Schema.org Recipe JSON-LD from websites, plain text, Instagram, and YouTube.",
-    "description": "Asynchronous REST API for extracting recipes from web pages, plain text, Instagram posts/reels, and YouTube videos into standardized `https://schema.org/Recipe` JSON-LD documents.\n\n### Authentication & Ownership\n- `GET /health`, `GET /openapi.json`, and `GET /docs` are public.\n- `/jobs/*` endpoints require an API key via `Authorization: Bearer <secret>` or `X-API-Key: <secret>` whenever server authentication is enabled (`API_KEYS` or `AUTH_ENABLED=true`).\n- Callers may optionally send `X-User-Id` to isolate job visibility, cancellation, and URL deduplication per end-user."
+    "summary": "Extract structured Schema.org Recipe JSON-LD from websites, plain text, Instagram, and YouTube."
   },
   "servers": [
     {
@@ -26,600 +26,6 @@
       "description": "Submit, poll, stream, and cancel asynchronous recipe extraction jobs."
     }
   ],
-  "paths": {
-    "/health": {
-      "get": {
-        "tags": [
-          "System"
-        ],
-        "operationId": "getHealth",
-        "summary": "Health check and queue statistics",
-        "description": "Returns service status, active LLM and transcription providers, cache backend, authentication status, and live per-lane job queue counts.",
-        "security": [],
-        "responses": {
-          "200": {
-            "description": "Service is healthy.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HealthResponse"
-                },
-                "example": {
-                  "status": "ok",
-                  "llm": {
-                    "provider": "ollama",
-                    "model": "qwen3.5:latest"
-                  },
-                  "transcription": {
-                    "provider": "whisper-cli"
-                  },
-                  "cache": {
-                    "enabled": true,
-                    "backend": "sqlite"
-                  },
-                  "auth": {
-                    "enabled": true
-                  },
-                  "jobs": {
-                    "backend": "sqlite",
-                    "concurrency": {
-                      "text": 2,
-                      "webpage": 4,
-                      "video": 1
-                    },
-                    "maxQueueSize": 100,
-                    "queued": {
-                      "text": 0,
-                      "webpage": 0,
-                      "video": 0
-                    },
-                    "running": {
-                      "text": 0,
-                      "webpage": 1,
-                      "video": 0
-                    },
-                    "totalQueued": 0,
-                    "totalRunning": 1
-                  }
-                }
-              }
-            }
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalServerError"
-          }
-        }
-      }
-    },
-    "/openapi.json": {
-      "get": {
-        "tags": [
-          "System"
-        ],
-        "operationId": "getOpenApiSpec",
-        "summary": "OpenAPI 3.1 specification",
-        "description": "Returns the OpenAPI 3.1.0 JSON document describing this API.",
-        "security": [],
-        "responses": {
-          "200": {
-            "description": "OpenAPI 3.1.0 document.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/jobs/extract/url": {
-      "post": {
-        "tags": [
-          "Extraction Jobs"
-        ],
-        "operationId": "submitUrlExtractionJob",
-        "summary": "Submit a URL for recipe extraction",
-        "description": "Extracts a recipe from a public website, Instagram post/reel, or YouTube video URL.\n\n- Returns **`200 OK`** immediately when caching is enabled, the URL is already cached, and cache bypass is not requested.\n- Otherwise enqueues (or deduplicates onto an active owner-scoped job) and returns **`202 Accepted`** with `Location: /jobs/<id>`.\n- Passing `skipCache: true` or header `Cache-Control: no-cache` / `no-store` bypasses the cache and forces fresh extraction.",
-        "security": [
-          {
-            "bearerAuth": []
-          },
-          {
-            "apiKeyAuth": []
-          }
-        ],
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/XUserIdHeader"
-          },
-          {
-            "$ref": "#/components/parameters/CacheControlHeader"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ExtractUrlRequest"
-              },
-              "examples": {
-                "webpage": {
-                  "summary": "Website recipe URL",
-                  "value": {
-                    "url": "https://example.com/recipes/classic-pancakes"
-                  }
-                },
-                "videoWithOptions": {
-                  "summary": "Video URL with language hint and cache bypass",
-                  "value": {
-                    "url": "https://www.instagram.com/p/Df_ztIyOL-Y/",
-                    "language": "en",
-                    "skipCache": true
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Immediate cache hit for the requested URL.",
-            "headers": {
-              "X-Cache": {
-                "$ref": "#/components/headers/XCacheHeader"
-              },
-              "X-Extraction-Method": {
-                "$ref": "#/components/headers/XExtractionMethodHeader"
-              },
-              "X-Source-Url": {
-                "$ref": "#/components/headers/XSourceUrlHeader"
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CachedExtractionResponse"
-                },
-                "example": {
-                  "status": "completed",
-                  "stage": "completed",
-                  "sourceUrl": "https://example.com/recipes/classic-pancakes",
-                  "result": {
-                    "recipe": {
-                      "@context": "https://schema.org",
-                      "@type": "Recipe",
-                      "name": "Classic Pancakes",
-                      "description": "Fluffy homemade pancakes made with pantry staples.",
-                      "url": "https://example.com/recipes/classic-pancakes",
-                      "author": {
-                        "@type": "Person",
-                        "name": "Jane Doe"
-                      },
-                      "prepTime": "PT10M",
-                      "cookTime": "PT15M",
-                      "totalTime": "PT25M",
-                      "recipeYield": "4 servings",
-                      "recipeCategory": "Breakfast",
-                      "recipeCuisine": "American",
-                      "keywords": "pancakes, breakfast, quick",
-                      "recipeIngredient": [
-                        "200g all-purpose flour",
-                        "2 eggs",
-                        "250ml milk",
-                        "1 pinch of salt"
-                      ],
-                      "recipeInstructions": [
-                        {
-                          "@type": "HowToStep",
-                          "text": "Whisk flour, eggs, milk, and salt until smooth."
-                        },
-                        {
-                          "@type": "HowToStep",
-                          "text": "Cook spoonfuls of batter in a buttered pan until golden on both sides."
-                        }
-                      ]
-                    },
-                    "method": "json-ld",
-                    "sourceUrl": "https://example.com/recipes/classic-pancakes",
-                    "cacheStatus": "hit"
-                  }
-                }
-              }
-            }
-          },
-          "202": {
-            "description": "Extraction job accepted and queued, or coalesced onto an existing active job for the same owner.",
-            "headers": {
-              "Location": {
-                "$ref": "#/components/headers/LocationHeader"
-              },
-              "X-Job-Deduplicated": {
-                "$ref": "#/components/headers/XJobDeduplicatedHeader"
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/JobSnapshot"
-                },
-                "example": {
-                  "id": "job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b",
-                  "lane": "webpage",
-                  "status": "queued",
-                  "stage": "queued",
-                  "queuePosition": 1,
-                  "sourceUrl": "https://example.com/recipes/classic-pancakes",
-                  "createdAt": "2026-01-15T10:00:00.000Z",
-                  "updatedAt": "2026-01-15T10:00:00.000Z",
-                  "statusUrl": "/jobs/job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b",
-                  "eventsUrl": "/jobs/job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b/events"
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalServerError"
-          },
-          "503": {
-            "$ref": "#/components/responses/ServiceUnavailable"
-          }
-        }
-      }
-    },
-    "/jobs/extract/text": {
-      "post": {
-        "tags": [
-          "Extraction Jobs"
-        ],
-        "operationId": "submitTextExtractionJob",
-        "summary": "Submit plain text for recipe extraction",
-        "description": "Enqueues an asynchronous LLM extraction job for raw recipe text. Plain-text extractions are never cached.",
-        "security": [
-          {
-            "bearerAuth": []
-          },
-          {
-            "apiKeyAuth": []
-          }
-        ],
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/XUserIdHeader"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ExtractTextRequest"
-              },
-              "example": {
-                "text": "200g flour, 2 eggs, 250ml milk, pinch of salt. Whisk together and fry in butter."
-              }
-            }
-          }
-        },
-        "responses": {
-          "202": {
-            "description": "Extraction job accepted and queued.",
-            "headers": {
-              "Location": {
-                "$ref": "#/components/headers/LocationHeader"
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/JobSnapshot"
-                },
-                "example": {
-                  "id": "job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6c",
-                  "lane": "text",
-                  "status": "queued",
-                  "stage": "queued",
-                  "queuePosition": 1,
-                  "createdAt": "2026-01-15T10:00:00.000Z",
-                  "updatedAt": "2026-01-15T10:00:00.000Z",
-                  "statusUrl": "/jobs/job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6c",
-                  "eventsUrl": "/jobs/job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6c/events"
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalServerError"
-          },
-          "503": {
-            "$ref": "#/components/responses/ServiceUnavailable"
-          }
-        }
-      }
-    },
-    "/jobs/{id}": {
-      "get": {
-        "tags": [
-          "Extraction Jobs"
-        ],
-        "operationId": "getExtractionJob",
-        "summary": "Get extraction job status and result",
-        "description": "Returns the current snapshot for an extraction job owned by the authenticated caller (and matching `X-User-Id` if used on submission). Returns `404 JOB_NOT_FOUND` for unknown jobs or jobs belonging to another owner.",
-        "security": [
-          {
-            "bearerAuth": []
-          },
-          {
-            "apiKeyAuth": []
-          }
-        ],
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/JobIdParam"
-          },
-          {
-            "$ref": "#/components/parameters/XUserIdHeader"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Current job snapshot.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/JobSnapshot"
-                },
-                "examples": {
-                  "queued": {
-                    "summary": "Queued job",
-                    "value": {
-                      "id": "job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b",
-                      "lane": "webpage",
-                      "status": "queued",
-                      "stage": "queued",
-                      "queuePosition": 1,
-                      "sourceUrl": "https://example.com/recipes/classic-pancakes",
-                      "createdAt": "2026-01-15T10:00:00.000Z",
-                      "updatedAt": "2026-01-15T10:00:00.000Z",
-                      "statusUrl": "/jobs/job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b",
-                      "eventsUrl": "/jobs/job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b/events"
-                    }
-                  },
-                  "completed": {
-                    "summary": "Completed job",
-                    "value": {
-                      "id": "job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b",
-                      "lane": "webpage",
-                      "status": "completed",
-                      "stage": "completed",
-                      "sourceUrl": "https://example.com/recipes/classic-pancakes",
-                      "createdAt": "2026-01-15T10:00:00.000Z",
-                      "updatedAt": "2026-01-15T10:00:02.450Z",
-                      "startedAt": "2026-01-15T10:00:00.100Z",
-                      "completedAt": "2026-01-15T10:00:02.450Z",
-                      "result": {
-                        "recipe": {
-                          "@context": "https://schema.org",
-                          "@type": "Recipe",
-                          "name": "Classic Pancakes",
-                          "description": "Fluffy homemade pancakes made with pantry staples.",
-                          "url": "https://example.com/recipes/classic-pancakes",
-                          "author": {
-                            "@type": "Person",
-                            "name": "Jane Doe"
-                          },
-                          "prepTime": "PT10M",
-                          "cookTime": "PT15M",
-                          "totalTime": "PT25M",
-                          "recipeYield": "4 servings",
-                          "recipeCategory": "Breakfast",
-                          "recipeCuisine": "American",
-                          "keywords": "pancakes, breakfast, quick",
-                          "recipeIngredient": [
-                            "200g all-purpose flour",
-                            "2 eggs",
-                            "250ml milk",
-                            "1 pinch of salt"
-                          ],
-                          "recipeInstructions": [
-                            {
-                              "@type": "HowToStep",
-                              "text": "Whisk flour, eggs, milk, and salt until smooth."
-                            },
-                            {
-                              "@type": "HowToStep",
-                              "text": "Cook spoonfuls of batter in a buttered pan until golden on both sides."
-                            }
-                          ]
-                        },
-                        "method": "json-ld",
-                        "sourceUrl": "https://example.com/recipes/classic-pancakes",
-                        "cacheStatus": "miss"
-                      },
-                      "statusUrl": "/jobs/job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b",
-                      "eventsUrl": "/jobs/job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b/events"
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "404": {
-            "$ref": "#/components/responses/JobNotFound"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalServerError"
-          }
-        }
-      },
-      "delete": {
-        "tags": [
-          "Extraction Jobs"
-        ],
-        "operationId": "cancelExtractionJob",
-        "summary": "Cancel a queued or running job",
-        "description": "Cancels a `queued` or `running` extraction job and propagates abort signals to in-flight HTTP, `yt-dlp`, transcription, and LLM work. Idempotent if the job is already `cancelled`; returns `409 JOB_NOT_CANCELLABLE` if already `completed` or `failed`.",
-        "security": [
-          {
-            "bearerAuth": []
-          },
-          {
-            "apiKeyAuth": []
-          }
-        ],
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/JobIdParam"
-          },
-          {
-            "$ref": "#/components/parameters/XUserIdHeader"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Cancelled job snapshot.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/JobSnapshot"
-                },
-                "example": {
-                  "id": "job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b",
-                  "lane": "webpage",
-                  "status": "cancelled",
-                  "stage": "cancelled",
-                  "sourceUrl": "https://example.com/recipes/classic-pancakes",
-                  "createdAt": "2026-01-15T10:00:00.000Z",
-                  "updatedAt": "2026-01-15T10:00:01.000Z",
-                  "startedAt": "2026-01-15T10:00:00.100Z",
-                  "completedAt": "2026-01-15T10:00:01.000Z",
-                  "statusUrl": "/jobs/job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b",
-                  "eventsUrl": "/jobs/job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b/events"
-                }
-              }
-            }
-          },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "404": {
-            "$ref": "#/components/responses/JobNotFound"
-          },
-          "409": {
-            "$ref": "#/components/responses/JobNotCancellable"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalServerError"
-          }
-        }
-      }
-    },
-    "/jobs/{id}/events": {
-      "get": {
-        "tags": [
-          "Extraction Jobs"
-        ],
-        "operationId": "streamExtractionJobEvents",
-        "summary": "Stream job updates via Server-Sent Events",
-        "description": "Opens a `text/event-stream` SSE stream for real-time job lifecycle updates.\n\n- Emits an initial `snapshot` event (or immediate terminal `completed` / `failed` / `cancelled` event if already finished).\n- Emits `stage` events as the job transitions between extraction stages, and closes after emitting a terminal event.\n- Each SSE event's `data:` payload is a JSON-serialized `JobSnapshot`.\n- Emits periodic `: keepalive` comments while idle.\n- If a client reconnects with `Last-Event-ID` after the job has already reached a terminal state, responds with `204 No Content` to stop browser `EventSource` reconnection loops.",
-        "security": [
-          {
-            "bearerAuth": []
-          },
-          {
-            "apiKeyAuth": []
-          }
-        ],
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/JobIdParam"
-          },
-          {
-            "$ref": "#/components/parameters/XUserIdHeader"
-          },
-          {
-            "$ref": "#/components/parameters/LastEventIdHeader"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Server-Sent Events stream where each `event:` is a `JobEventType` and each `data:` line is a JSON-encoded `JobSnapshot`.",
-            "headers": {
-              "Cache-Control": {
-                "description": "Disables intermediary caching and buffering.",
-                "schema": {
-                  "type": "string",
-                  "examples": [
-                    "no-cache, no-transform"
-                  ]
-                }
-              },
-              "X-Accel-Buffering": {
-                "description": "Disables reverse-proxy buffering (e.g. nginx).",
-                "schema": {
-                  "type": "string",
-                  "examples": [
-                    "no"
-                  ]
-                }
-              }
-            },
-            "content": {
-              "text/event-stream": {
-                "schema": {
-                  "type": "string",
-                  "description": "SSE wire stream containing `id`, `event` (`JobEventType`), and `data` (JSON-encoded `JobSnapshot`) fields plus `: keepalive` comments."
-                },
-                "example": "id: job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b:0\nevent: snapshot\ndata: {\"id\":\"job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b\",\"lane\":\"webpage\",\"status\":\"queued\",\"stage\":\"queued\",\"queuePosition\":1,\"sourceUrl\":\"https://example.com/recipes/classic-pancakes\",\"createdAt\":\"2026-01-15T10:00:00.000Z\",\"updatedAt\":\"2026-01-15T10:00:00.000Z\",\"statusUrl\":\"/jobs/job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b\",\"eventsUrl\":\"/jobs/job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b/events\"}\n\nid: job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b:2\nevent: completed\ndata: {\"id\":\"job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b\",\"lane\":\"webpage\",\"status\":\"completed\",\"stage\":\"completed\",\"sourceUrl\":\"https://example.com/recipes/classic-pancakes\",\"createdAt\":\"2026-01-15T10:00:00.000Z\",\"updatedAt\":\"2026-01-15T10:00:02.450Z\",\"startedAt\":\"2026-01-15T10:00:00.100Z\",\"completedAt\":\"2026-01-15T10:00:02.450Z\",\"result\":{\"recipe\":{\"@context\":\"https://schema.org\",\"@type\":\"Recipe\",\"name\":\"Classic Pancakes\",\"description\":\"Fluffy homemade pancakes made with pantry staples.\",\"url\":\"https://example.com/recipes/classic-pancakes\",\"author\":{\"@type\":\"Person\",\"name\":\"Jane Doe\"},\"prepTime\":\"PT10M\",\"cookTime\":\"PT15M\",\"totalTime\":\"PT25M\",\"recipeYield\":\"4 servings\",\"recipeCategory\":\"Breakfast\",\"recipeCuisine\":\"American\",\"keywords\":\"pancakes, breakfast, quick\",\"recipeIngredient\":[\"200g all-purpose flour\",\"2 eggs\",\"250ml milk\",\"1 pinch of salt\"],\"recipeInstructions\":[{\"@type\":\"HowToStep\",\"text\":\"Whisk flour, eggs, milk, and salt until smooth.\"},{\"@type\":\"HowToStep\",\"text\":\"Cook spoonfuls of batter in a buttered pan until golden on both sides.\"}]},\"method\":\"json-ld\",\"sourceUrl\":\"https://example.com/recipes/classic-pancakes\",\"cacheStatus\":\"miss\"},\"statusUrl\":\"/jobs/job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b\",\"eventsUrl\":\"/jobs/job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b/events\"}\n"
-              }
-            }
-          },
-          "204": {
-            "description": "Job is already in a terminal state and `Last-Event-ID` was provided; client should stop reconnecting."
-          },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
-          "404": {
-            "$ref": "#/components/responses/JobNotFound"
-          },
-          "500": {
-            "$ref": "#/components/responses/InternalServerError"
-          },
-          "503": {
-            "$ref": "#/components/responses/ServiceUnavailable"
-          }
-        }
-      }
-    }
-  },
   "components": {
     "securitySchemes": {
       "bearerAuth": {
@@ -640,12 +46,10 @@
         "in": "path",
         "required": true,
         "description": "Unique extraction job identifier.",
+        "example": "job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b",
         "schema": {
           "type": "string",
-          "minLength": 1,
-          "examples": [
-            "job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b"
-          ]
+          "minLength": 1
         }
       },
       "XUserIdHeader": {
@@ -653,14 +57,12 @@
         "in": "header",
         "required": false,
         "description": "Optional end-user identifier forwarded by a trusted backend to isolate job ownership and URL deduplication per user. Must be repeated on polling, streaming, and cancellation requests.",
+        "example": "user_42",
         "schema": {
           "type": "string",
           "minLength": 1,
           "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9._@+-]{1,128}$",
-          "examples": [
-            "user_42"
-          ]
+          "pattern": "^[a-zA-Z0-9._@+-]{1,128}$"
         }
       },
       "CacheControlHeader": {
@@ -668,23 +70,19 @@
         "in": "header",
         "required": false,
         "description": "Including `no-cache` or `no-store` bypasses the persistent URL cache when `skipCache` is omitted from the request body.",
+        "example": "no-cache",
         "schema": {
-          "type": "string",
-          "examples": [
-            "no-cache"
-          ]
+          "type": "string"
         }
       },
       "LastEventIdHeader": {
         "name": "Last-Event-ID",
         "in": "header",
         "required": false,
-        "description": "Standard `EventSource` reconnection header. When present for an already-terminal job, the server returns `204 No Content`.",
+        "description": "Standard `EventSource` reconnection header. When non-empty for an already-terminal job, the server returns `204 No Content`.",
+        "example": "job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b:2",
         "schema": {
-          "type": "string",
-          "examples": [
-            "job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b:2"
-          ]
+          "type": "string"
         }
       }
     },
@@ -692,44 +90,36 @@
       "LocationHeader": {
         "description": "Relative status URL for the enqueued job (e.g. `/jobs/<id>`).",
         "required": true,
+        "example": "/jobs/job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b",
         "schema": {
-          "type": "string",
-          "examples": [
-            "/jobs/job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b"
-          ]
+          "type": "string"
         }
       },
       "RetryAfterHeader": {
         "description": "Suggested delay in seconds before retrying the request.",
+        "example": 5,
         "schema": {
           "type": "integer",
-          "minimum": 1,
-          "examples": [
-            5
-          ]
+          "minimum": 1
         }
       },
       "WwwAuthenticateHeader": {
         "description": "Authentication challenge scheme.",
+        "example": "Bearer",
         "schema": {
-          "type": "string",
-          "examples": [
-            "Bearer"
-          ]
+          "type": "string"
         }
       },
       "XCacheHeader": {
         "description": "Cache outcome for the response.",
         "required": true,
+        "example": "HIT",
         "schema": {
           "type": "string",
           "enum": [
             "HIT",
             "MISS",
             "BYPASS"
-          ],
-          "examples": [
-            "HIT"
           ]
         }
       },
@@ -742,12 +132,10 @@
       },
       "XSourceUrlHeader": {
         "description": "Canonicalized source URL (omitted if it contains non-ASCII header bytes).",
+        "example": "https://example.com/recipes/classic-pancakes",
         "schema": {
           "type": "string",
-          "format": "uri",
-          "examples": [
-            "https://example.com/recipes/classic-pancakes"
-          ]
+          "format": "uri"
         }
       },
       "XJobDeduplicatedHeader": {
@@ -915,148 +303,31 @@
       }
     },
     "schemas": {
-      "ExtractUrlRequest": {
+      "ErrorDetail": {
         "type": "object",
-        "additionalProperties": false,
-        "required": [
-          "url"
-        ],
         "properties": {
-          "url": {
-            "type": "string",
-            "format": "uri",
-            "minLength": 1,
-            "description": "Public HTTP(S) URL of a recipe webpage, Instagram post/reel, or YouTube video.",
-            "examples": [
-              "https://example.com/recipes/classic-pancakes"
-            ]
+          "code": {
+            "$ref": "#/components/schemas/ApiErrorCode"
           },
-          "language": {
-            "type": "string",
-            "pattern": "^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})?$|^auto$",
-            "description": "Optional BCP-47 / ISO language hint (or `auto`) used for subtitle selection and audio transcription on video URLs.",
-            "examples": [
-              "en",
-              "de",
-              "en-US",
-              "auto"
-            ]
+          "message": {
+            "type": "string"
           },
-          "skipCache": {
-            "type": "boolean",
-            "description": "When `true`, bypasses the persistent URL cache and forces fresh extraction (updating the cached entry on success)."
+          "details": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
           }
-        }
-      },
-      "ExtractTextRequest": {
-        "type": "object",
-        "additionalProperties": false,
+        },
         "required": [
-          "text"
+          "code",
+          "message"
         ],
-        "properties": {
-          "text": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 100000,
-            "description": "Plain text containing a recipe to structure into Schema.org Recipe JSON-LD.",
-            "examples": [
-              "200g flour, 2 eggs, 250ml milk, pinch of salt. Whisk together and fry in butter."
-            ]
-          }
-        }
-      },
-      "JobLane": {
-        "type": "string",
-        "enum": [
-          "text",
-          "webpage",
-          "video"
-        ],
-        "description": "Worker lane governing concurrency and queue limits for the job."
-      },
-      "JobStatus": {
-        "type": "string",
-        "enum": [
-          "queued",
-          "running",
-          "completed",
-          "failed",
-          "cancelled"
-        ],
-        "description": "Lifecycle status of an extraction job."
-      },
-      "JobStage": {
-        "type": "string",
-        "enum": [
-          "queued",
-          "fetching_page",
-          "fetching_metadata",
-          "downloading_subtitles",
-          "downloading_audio",
-          "transcribing_audio",
-          "extracting_recipe",
-          "completed",
-          "failed",
-          "cancelled"
-        ],
-        "description": "Fine-grained pipeline execution stage of an extraction job."
-      },
-      "JobEventType": {
-        "type": "string",
-        "enum": [
-          "snapshot",
-          "stage",
-          "completed",
-          "failed",
-          "cancelled"
-        ],
-        "description": "SSE `event:` name emitted by `GET /jobs/{id}/events`."
-      },
-      "ExtractionMethod": {
-        "type": "string",
-        "enum": [
-          "json-ld",
-          "microdata",
-          "webpage-llm",
-          "text-llm",
-          "video-description-llm",
-          "video-subtitles-llm",
-          "video-audio-llm"
-        ],
-        "description": "Pipeline strategy that produced the extracted recipe."
-      },
-      "CacheStatus": {
-        "type": "string",
-        "enum": [
-          "hit",
-          "miss",
-          "bypass"
-        ],
-        "description": "Cache status for a URL extraction result."
-      },
-      "ErrorCode": {
-        "type": "string",
-        "enum": [
-          "INVALID_REQUEST",
-          "INVALID_URL",
-          "UNAUTHORIZED",
-          "FETCH_FAILED",
-          "FETCH_BLOCKED",
-          "NO_RECIPE_FOUND",
-          "TRANSCRIPTION_FAILED",
-          "VIDEO_EXTRACTION_FAILED",
-          "LLM_ERROR",
-          "QUEUE_FULL",
-          "SERVICE_UNAVAILABLE",
-          "JOB_NOT_FOUND",
-          "JOB_NOT_CANCELLABLE",
-          "CONFIGURATION_ERROR",
-          "INTERNAL_ERROR"
-        ],
-        "description": "Machine-readable application error code."
+        "additionalProperties": false
       },
       "ApiErrorCode": {
+        "description": "Machine-readable HTTP API error code (including `NOT_FOUND` for unmatched routes).",
         "type": "string",
         "enum": [
           "INVALID_REQUEST",
@@ -1075,34 +346,362 @@
           "CONFIGURATION_ERROR",
           "INTERNAL_ERROR",
           "NOT_FOUND"
-        ],
-        "description": "Machine-readable HTTP API error code (including `NOT_FOUND` for unmatched routes)."
+        ]
       },
-      "SchemaHowToStep": {
+      "ErrorResponse": {
         "type": "object",
-        "required": [
-          "@type",
-          "text"
-        ],
         "properties": {
+          "error": {
+            "$ref": "#/components/schemas/ErrorDetail"
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "additionalProperties": false
+      },
+      "QueueStats": {
+        "type": "object",
+        "properties": {
+          "backend": {
+            "examples": [
+              "sqlite"
+            ],
+            "type": "string"
+          },
+          "concurrency": {
+            "$ref": "#/components/schemas/LaneCounts"
+          },
+          "maxQueueSize": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "maxQueueSizePerLane": {
+            "$ref": "#/components/schemas/LaneLimits"
+          },
+          "queued": {
+            "$ref": "#/components/schemas/LaneCounts"
+          },
+          "running": {
+            "$ref": "#/components/schemas/LaneCounts"
+          },
+          "totalQueued": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "totalRunning": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "backend",
+          "concurrency",
+          "maxQueueSize",
+          "queued",
+          "running",
+          "totalQueued",
+          "totalRunning"
+        ],
+        "additionalProperties": false
+      },
+      "LaneCounts": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "webpage": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "video": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "text",
+          "webpage",
+          "video"
+        ],
+        "additionalProperties": false
+      },
+      "LaneLimits": {
+        "description": "Optional per-lane queue size caps.",
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "webpage": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "video": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          }
+        },
+        "additionalProperties": false
+      },
+      "HealthResponse": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "const": "ok"
+          },
+          "llm": {
+            "type": "object",
+            "properties": {
+              "provider": {
+                "examples": [
+                  "ollama",
+                  "openai",
+                  "anthropic"
+                ],
+                "type": "string"
+              },
+              "model": {
+                "examples": [
+                  "qwen3.5:latest"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "provider",
+              "model"
+            ],
+            "additionalProperties": false
+          },
+          "transcription": {
+            "type": "object",
+            "properties": {
+              "provider": {
+                "examples": [
+                  "whisper-cli",
+                  "openai"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "provider"
+            ],
+            "additionalProperties": false
+          },
+          "cache": {
+            "type": "object",
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              },
+              "backend": {
+                "examples": [
+                  "sqlite",
+                  "none"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "enabled",
+              "backend"
+            ],
+            "additionalProperties": false
+          },
+          "auth": {
+            "type": "object",
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "enabled"
+            ],
+            "additionalProperties": false
+          },
+          "jobs": {
+            "$ref": "#/components/schemas/QueueStats"
+          }
+        },
+        "required": [
+          "status",
+          "llm",
+          "transcription",
+          "jobs"
+        ],
+        "additionalProperties": false
+      },
+      "ExtractionResult": {
+        "type": "object",
+        "properties": {
+          "recipe": {
+            "$ref": "#/components/schemas/SchemaOrgRecipe"
+          },
+          "method": {
+            "$ref": "#/components/schemas/ExtractionMethod"
+          },
+          "sourceUrl": {
+            "description": "Canonicalized source URL (present for URL extractions).",
+            "type": "string",
+            "format": "uri"
+          },
+          "cacheStatus": {
+            "$ref": "#/components/schemas/CacheStatus"
+          }
+        },
+        "required": [
+          "recipe",
+          "method"
+        ],
+        "additionalProperties": false
+      },
+      "SchemaOrgRecipe": {
+        "description": "Schema.org Recipe JSON-LD object (`https://schema.org/Recipe`). May include additional Schema.org properties when returned directly from existing website JSON-LD.",
+        "type": "object",
+        "properties": {
+          "@context": {
+            "type": "string",
+            "const": "https://schema.org"
+          },
           "@type": {
             "type": "string",
-            "const": "HowToStep"
-          },
-          "text": {
-            "type": "string",
-            "description": "Preparation step instruction text."
+            "const": "Recipe"
           },
           "name": {
-            "type": "string",
-            "description": "Optional short step title."
+            "description": "Recipe title.",
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
           },
           "url": {
             "type": "string",
             "format": "uri"
           },
           "image": {
-            "oneOf": [
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {}
+              },
+              {
+                "type": "array",
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string"
+                      },
+                      "additionalProperties": {}
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          "author": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SchemaPersonOrOrg"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {}
+              },
+              {
+                "type": "array",
+                "items": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/SchemaPersonOrOrg"
+                    },
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string"
+                      },
+                      "additionalProperties": {}
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          "datePublished": {
+            "type": "string"
+          },
+          "prepTime": {
+            "description": "ISO 8601 duration (e.g. `PT15M`).",
+            "type": "string"
+          },
+          "cookTime": {
+            "description": "ISO 8601 duration (e.g. `PT45M`).",
+            "type": "string"
+          },
+          "totalTime": {
+            "description": "ISO 8601 duration (e.g. `PT1H`).",
+            "type": "string"
+          },
+          "recipeYield": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          "recipeCategory": {
+            "anyOf": [
               {
                 "type": "string"
               },
@@ -1113,39 +712,94 @@
                 }
               }
             ]
-          }
-        }
-      },
-      "SchemaHowToSection": {
-        "type": "object",
-        "required": [
-          "@type",
-          "name",
-          "itemListElement"
-        ],
-        "properties": {
-          "@type": {
-            "type": "string",
-            "const": "HowToSection"
           },
-          "name": {
-            "type": "string",
-            "description": "Section heading (e.g. 'For the crust')."
+          "recipeCuisine": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            ]
           },
-          "itemListElement": {
+          "keywords": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            ]
+          },
+          "recipeIngredient": {
+            "description": "Ordered ingredient strings. Named ingredient groups produced by LLM extraction are prefixed with `# ` (e.g. `# For the sauce`).",
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/SchemaHowToStep"
+              "type": "string"
             }
+          },
+          "recipeInstructions": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/SchemaHowToStep"
+                    },
+                    {
+                      "$ref": "#/components/schemas/SchemaHowToSection"
+                    },
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string"
+                      },
+                      "additionalProperties": {}
+                    }
+                  ]
+                }
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
+          "nutrition": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SchemaNutritionInformation"
+              },
+              {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {}
+              }
+            ]
           }
-        }
-      },
-      "SchemaPersonOrOrg": {
-        "type": "object",
+        },
         "required": [
+          "@context",
           "@type",
           "name"
         ],
+        "additionalProperties": {}
+      },
+      "SchemaPersonOrOrg": {
+        "type": "object",
         "properties": {
           "@type": {
             "type": "string",
@@ -1161,13 +815,102 @@
             "type": "string",
             "format": "uri"
           }
-        }
+        },
+        "required": [
+          "@type",
+          "name"
+        ],
+        "additionalProperties": {}
       },
-      "SchemaNutritionInformation": {
+      "SchemaHowToStep": {
         "type": "object",
+        "properties": {
+          "@type": {
+            "type": "string",
+            "const": "HowToStep"
+          },
+          "text": {
+            "description": "Preparation step instruction text.",
+            "type": "string"
+          },
+          "name": {
+            "description": "Optional short step title.",
+            "type": "string"
+          },
+          "url": {
+            "type": "string",
+            "format": "uri"
+          },
+          "image": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {}
+              },
+              {
+                "type": "array",
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string"
+                      },
+                      "additionalProperties": {}
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
         "required": [
           "@type"
         ],
+        "additionalProperties": {}
+      },
+      "SchemaHowToSection": {
+        "type": "object",
+        "properties": {
+          "@type": {
+            "type": "string",
+            "const": "HowToSection"
+          },
+          "name": {
+            "description": "Section heading (e.g. 'For the crust').",
+            "type": "string"
+          },
+          "itemListElement": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/SchemaHowToStep"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            }
+          }
+        },
+        "required": [
+          "@type",
+          "itemListElement"
+        ],
+        "additionalProperties": {}
+      },
+      "SchemaNutritionInformation": {
+        "type": "object",
         "properties": {
           "@type": {
             "type": "string",
@@ -1209,218 +952,37 @@
           "unsaturatedFatContent": {
             "type": "string"
           }
-        }
-      },
-      "SchemaOrgRecipe": {
-        "type": "object",
-        "description": "Schema.org Recipe JSON-LD object (`https://schema.org/Recipe`). May include additional Schema.org properties when returned directly from existing website JSON-LD.",
-        "additionalProperties": true,
+        },
         "required": [
-          "@context",
-          "@type",
-          "name"
+          "@type"
         ],
-        "properties": {
-          "@context": {
-            "type": "string",
-            "const": "https://schema.org"
-          },
-          "@type": {
-            "type": "string",
-            "const": "Recipe"
-          },
-          "name": {
-            "type": "string",
-            "description": "Recipe title."
-          },
-          "description": {
-            "type": "string"
-          },
-          "url": {
-            "type": "string",
-            "format": "uri"
-          },
-          "image": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "array",
-                "items": {
-                  "type": "string"
-                }
-              },
-              {
-                "type": "object",
-                "additionalProperties": true
-              },
-              {
-                "type": "array",
-                "items": {
-                  "type": "object",
-                  "additionalProperties": true
-                }
-              }
-            ]
-          },
-          "author": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/SchemaPersonOrOrg"
-              },
-              {
-                "type": "array",
-                "items": {
-                  "$ref": "#/components/schemas/SchemaPersonOrOrg"
-                }
-              },
-              {
-                "type": "string"
-              }
-            ]
-          },
-          "datePublished": {
-            "type": "string"
-          },
-          "prepTime": {
-            "type": "string",
-            "description": "ISO 8601 duration (e.g. `PT15M`)."
-          },
-          "cookTime": {
-            "type": "string",
-            "description": "ISO 8601 duration (e.g. `PT45M`)."
-          },
-          "totalTime": {
-            "type": "string",
-            "description": "ISO 8601 duration (e.g. `PT1H`)."
-          },
-          "recipeYield": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "array",
-                "items": {
-                  "type": "string"
-                }
-              }
-            ]
-          },
-          "recipeCategory": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "array",
-                "items": {
-                  "type": "string"
-                }
-              }
-            ]
-          },
-          "recipeCuisine": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "array",
-                "items": {
-                  "type": "string"
-                }
-              }
-            ]
-          },
-          "keywords": {
-            "oneOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "array",
-                "items": {
-                  "type": "string"
-                }
-              }
-            ]
-          },
-          "recipeIngredient": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "description": "Ordered ingredient strings. Named ingredient groups produced by LLM extraction are prefixed with `# ` (e.g. `# For the sauce`)."
-          },
-          "recipeInstructions": {
-            "oneOf": [
-              {
-                "type": "array",
-                "items": {
-                  "oneOf": [
-                    {
-                      "$ref": "#/components/schemas/SchemaHowToStep"
-                    },
-                    {
-                      "$ref": "#/components/schemas/SchemaHowToSection"
-                    },
-                    {
-                      "type": "string"
-                    }
-                  ]
-                }
-              },
-              {
-                "type": "string"
-              }
-            ]
-          },
-          "nutrition": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/SchemaNutritionInformation"
-              },
-              {
-                "type": "object",
-                "additionalProperties": true
-              }
-            ]
-          }
-        }
+        "additionalProperties": {}
       },
-      "ExtractionResult": {
-        "type": "object",
-        "required": [
-          "recipe",
-          "method"
-        ],
-        "properties": {
-          "recipe": {
-            "$ref": "#/components/schemas/SchemaOrgRecipe"
-          },
-          "method": {
-            "$ref": "#/components/schemas/ExtractionMethod"
-          },
-          "sourceUrl": {
-            "type": "string",
-            "format": "uri",
-            "description": "Canonicalized source URL (present for URL extractions)."
-          },
-          "cacheStatus": {
-            "$ref": "#/components/schemas/CacheStatus"
-          }
-        }
+      "ExtractionMethod": {
+        "description": "Pipeline strategy that produced the extracted recipe.",
+        "type": "string",
+        "enum": [
+          "json-ld",
+          "microdata",
+          "webpage-llm",
+          "text-llm",
+          "video-description-llm",
+          "video-subtitles-llm",
+          "video-audio-llm"
+        ]
+      },
+      "CacheStatus": {
+        "description": "Cache status for a URL extraction result.",
+        "type": "string",
+        "enum": [
+          "hit",
+          "miss",
+          "bypass"
+        ]
       },
       "CachedExtractionResponse": {
-        "type": "object",
         "description": "Immediate synchronous response returned on a URL cache hit.",
-        "required": [
-          "status",
-          "stage",
-          "result"
-        ],
+        "type": "object",
         "properties": {
           "status": {
             "type": "string",
@@ -1431,23 +993,60 @@
             "const": "completed"
           },
           "sourceUrl": {
+            "description": "Canonicalized source URL of the cached recipe.",
             "type": "string",
-            "format": "uri",
-            "description": "Canonicalized source URL of the cached recipe."
+            "format": "uri"
           },
           "result": {
             "$ref": "#/components/schemas/ExtractionResult"
           }
-        }
+        },
+        "required": [
+          "status",
+          "stage",
+          "result"
+        ],
+        "additionalProperties": false
+      },
+      "JobLane": {
+        "description": "Worker lane governing concurrency and queue limits for the job.",
+        "type": "string",
+        "enum": [
+          "text",
+          "webpage",
+          "video"
+        ]
+      },
+      "JobStatus": {
+        "description": "Lifecycle status of an extraction job.",
+        "type": "string",
+        "enum": [
+          "queued",
+          "running",
+          "completed",
+          "failed",
+          "cancelled"
+        ]
+      },
+      "JobStage": {
+        "description": "Fine-grained pipeline execution stage of an extraction job.",
+        "type": "string",
+        "enum": [
+          "queued",
+          "fetching_page",
+          "fetching_metadata",
+          "downloading_subtitles",
+          "downloading_audio",
+          "transcribing_audio",
+          "extracting_recipe",
+          "completed",
+          "failed",
+          "cancelled"
+        ]
       },
       "JobError": {
-        "type": "object",
         "description": "Structured error attached to a failed extraction job.",
-        "required": [
-          "code",
-          "message",
-          "status"
-        ],
+        "type": "object",
         "properties": {
           "code": {
             "$ref": "#/components/schemas/ErrorCode"
@@ -1456,39 +1055,61 @@
             "type": "string"
           },
           "status": {
-            "type": "integer",
             "description": "Semantic HTTP status code corresponding to the failure.",
             "examples": [
               422,
               502
-            ]
+            ],
+            "type": "integer",
+            "minimum": 400,
+            "maximum": 599
           },
           "details": {
             "type": "object",
-            "additionalProperties": true
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
           }
-        }
+        },
+        "required": [
+          "code",
+          "message",
+          "status"
+        ],
+        "additionalProperties": false
+      },
+      "ErrorCode": {
+        "description": "Machine-readable application error code.",
+        "type": "string",
+        "enum": [
+          "INVALID_REQUEST",
+          "INVALID_URL",
+          "UNAUTHORIZED",
+          "FETCH_FAILED",
+          "FETCH_BLOCKED",
+          "NO_RECIPE_FOUND",
+          "TRANSCRIPTION_FAILED",
+          "VIDEO_EXTRACTION_FAILED",
+          "LLM_ERROR",
+          "QUEUE_FULL",
+          "SERVICE_UNAVAILABLE",
+          "JOB_NOT_FOUND",
+          "JOB_NOT_CANCELLABLE",
+          "CONFIGURATION_ERROR",
+          "INTERNAL_ERROR"
+        ]
       },
       "JobSnapshot": {
-        "type": "object",
         "description": "Public representation of an asynchronous extraction job.",
-        "required": [
-          "id",
-          "lane",
-          "status",
-          "stage",
-          "createdAt",
-          "updatedAt",
-          "statusUrl",
-          "eventsUrl"
-        ],
+        "type": "object",
         "properties": {
           "id": {
-            "type": "string",
             "description": "Unique job identifier.",
             "examples": [
               "job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b"
-            ]
+            ],
+            "type": "string"
           },
           "lane": {
             "$ref": "#/components/schemas/JobLane"
@@ -1500,34 +1121,39 @@
             "$ref": "#/components/schemas/JobStage"
           },
           "stageDetail": {
-            "type": "string",
-            "description": "Optional human-readable detail for the current pipeline stage."
+            "description": "Optional human-readable detail for the current pipeline stage.",
+            "type": "string"
           },
           "queuePosition": {
+            "description": "1-based FIFO position within the job's lane while status is `queued`.",
             "type": "integer",
             "minimum": 1,
-            "description": "1-based FIFO position within the job's lane while status is `queued`."
+            "maximum": 9007199254740991
           },
           "sourceUrl": {
+            "description": "Normalized source URL for URL jobs; updates to the resolved canonical URL upon completion.",
             "type": "string",
-            "format": "uri",
-            "description": "Normalized source URL for URL jobs; updates to the resolved canonical URL upon completion."
+            "format": "uri"
           },
           "createdAt": {
             "type": "string",
-            "format": "date-time"
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
           },
           "updatedAt": {
             "type": "string",
-            "format": "date-time"
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
           },
           "startedAt": {
             "type": "string",
-            "format": "date-time"
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
           },
           "completedAt": {
             "type": "string",
-            "format": "date-time"
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
           },
           "result": {
             "$ref": "#/components/schemas/ExtractionResult"
@@ -1536,218 +1162,670 @@
             "$ref": "#/components/schemas/JobError"
           },
           "statusUrl": {
-            "type": "string",
             "description": "Relative URL for polling this job.",
             "examples": [
               "/jobs/job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b"
-            ]
+            ],
+            "type": "string"
           },
           "eventsUrl": {
-            "type": "string",
             "description": "Relative URL for streaming SSE updates for this job.",
             "examples": [
               "/jobs/job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b/events"
-            ]
-          }
-        }
-      },
-      "LaneCounts": {
-        "type": "object",
-        "required": [
-          "text",
-          "webpage",
-          "video"
-        ],
-        "properties": {
-          "text": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "webpage": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "video": {
-            "type": "integer",
-            "minimum": 0
-          }
-        }
-      },
-      "LaneLimits": {
-        "type": "object",
-        "description": "Optional per-lane queue size caps.",
-        "properties": {
-          "text": {
-            "type": "integer",
-            "minimum": 1
-          },
-          "webpage": {
-            "type": "integer",
-            "minimum": 1
-          },
-          "video": {
-            "type": "integer",
-            "minimum": 1
-          }
-        }
-      },
-      "QueueStats": {
-        "type": "object",
-        "required": [
-          "backend",
-          "concurrency",
-          "maxQueueSize",
-          "queued",
-          "running",
-          "totalQueued",
-          "totalRunning"
-        ],
-        "properties": {
-          "backend": {
-            "type": "string",
-            "examples": [
-              "sqlite"
-            ]
-          },
-          "concurrency": {
-            "$ref": "#/components/schemas/LaneCounts"
-          },
-          "maxQueueSize": {
-            "type": "integer",
-            "minimum": 1
-          },
-          "maxQueueSizePerLane": {
-            "$ref": "#/components/schemas/LaneLimits"
-          },
-          "queued": {
-            "$ref": "#/components/schemas/LaneCounts"
-          },
-          "running": {
-            "$ref": "#/components/schemas/LaneCounts"
-          },
-          "totalQueued": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "totalRunning": {
-            "type": "integer",
-            "minimum": 0
-          }
-        }
-      },
-      "HealthResponse": {
-        "type": "object",
-        "required": [
-          "status",
-          "llm",
-          "transcription",
-          "jobs"
-        ],
-        "properties": {
-          "status": {
-            "type": "string",
-            "const": "ok"
-          },
-          "llm": {
-            "type": "object",
-            "required": [
-              "provider",
-              "model"
             ],
-            "properties": {
-              "provider": {
-                "type": "string",
-                "examples": [
-                  "ollama",
-                  "openai",
-                  "anthropic"
-                ]
-              },
-              "model": {
-                "type": "string",
-                "examples": [
-                  "qwen3.5:latest"
-                ]
-              }
-            }
-          },
-          "transcription": {
-            "type": "object",
-            "required": [
-              "provider"
-            ],
-            "properties": {
-              "provider": {
-                "type": "string",
-                "examples": [
-                  "whisper-cli",
-                  "openai"
-                ]
-              }
-            }
-          },
-          "cache": {
-            "type": "object",
-            "required": [
-              "enabled",
-              "backend"
-            ],
-            "properties": {
-              "enabled": {
-                "type": "boolean"
-              },
-              "backend": {
-                "type": "string",
-                "examples": [
-                  "sqlite",
-                  "none"
-                ]
-              }
-            }
-          },
-          "auth": {
-            "type": "object",
-            "required": [
-              "enabled"
-            ],
-            "properties": {
-              "enabled": {
-                "type": "boolean"
-              }
-            }
-          },
-          "jobs": {
-            "$ref": "#/components/schemas/QueueStats"
-          }
-        }
-      },
-      "ErrorDetail": {
-        "type": "object",
-        "required": [
-          "code",
-          "message"
-        ],
-        "properties": {
-          "code": {
-            "$ref": "#/components/schemas/ApiErrorCode"
-          },
-          "message": {
             "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "lane",
+          "status",
+          "stage",
+          "createdAt",
+          "updatedAt",
+          "statusUrl",
+          "eventsUrl"
+        ],
+        "additionalProperties": false
+      },
+      "ExtractUrlRequest": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "format": "uri",
+            "description": "Public HTTP(S) URL of a recipe webpage, Instagram post/reel, or YouTube video.",
+            "examples": [
+              "https://example.com/recipes/classic-pancakes"
+            ],
+            "type": "string",
+            "minLength": 1
           },
-          "details": {
-            "type": "object",
-            "additionalProperties": true
+          "language": {
+            "description": "Optional BCP-47 / ISO language hint (or `auto`) used for subtitle selection and audio transcription on video URLs.",
+            "examples": [
+              "en",
+              "de",
+              "en-US",
+              "auto"
+            ],
+            "type": "string",
+            "pattern": "^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})?$|^auto$"
+          },
+          "skipCache": {
+            "description": "When `true`, bypasses the persistent URL cache and forces fresh extraction (updating the cached entry on success).",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "additionalProperties": false
+      },
+      "ExtractTextRequest": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "description": "Plain text containing a recipe to structure into Schema.org Recipe JSON-LD.",
+            "examples": [
+              "200g flour, 2 eggs, 250ml milk, pinch of salt. Whisk together and fry in butter."
+            ],
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100000
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "paths": {
+    "/health": {
+      "get": {
+        "operationId": "getHealth",
+        "tags": [
+          "System"
+        ],
+        "summary": "Health check and queue statistics",
+        "description": "Returns service status, active LLM and transcription providers, cache backend, authentication status, and live per-lane job queue counts.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Service is healthy.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthResponse"
+                },
+                "example": {
+                  "status": "ok",
+                  "llm": {
+                    "provider": "ollama",
+                    "model": "qwen3.5:latest"
+                  },
+                  "transcription": {
+                    "provider": "whisper-cli"
+                  },
+                  "cache": {
+                    "enabled": true,
+                    "backend": "sqlite"
+                  },
+                  "auth": {
+                    "enabled": true
+                  },
+                  "jobs": {
+                    "backend": "sqlite",
+                    "concurrency": {
+                      "text": 2,
+                      "webpage": 4,
+                      "video": 1
+                    },
+                    "maxQueueSize": 100,
+                    "queued": {
+                      "text": 0,
+                      "webpage": 0,
+                      "video": 0
+                    },
+                    "running": {
+                      "text": 0,
+                      "webpage": 1,
+                      "video": 0
+                    },
+                    "totalQueued": 0,
+                    "totalRunning": 1
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
+          }
+        }
+      }
+    },
+    "/openapi.json": {
+      "get": {
+        "operationId": "getOpenApiSpec",
+        "tags": [
+          "System"
+        ],
+        "summary": "OpenAPI 3.1 specification",
+        "description": "Returns the OpenAPI 3.1.0 JSON document describing this API.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "OpenAPI 3.1.0 document.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/jobs/extract/url": {
+      "post": {
+        "operationId": "submitUrlExtractionJob",
+        "tags": [
+          "Extraction Jobs"
+        ],
+        "summary": "Submit a URL for recipe extraction",
+        "description": "Extracts a recipe from a public website, Instagram post/reel, or YouTube video URL.\n\n- Returns **`200 OK`** immediately when caching is enabled, the URL is already cached, and cache bypass is not requested.\n- Otherwise enqueues a job and returns **`202 Accepted`** with `Location: /jobs/<id>`. Non-bypassed concurrent submissions coalesce onto an active job scoped by owner and normalized URL (plus `language` for video URLs).\n- Passing `skipCache: true` — or header `Cache-Control: no-cache` / `no-store` when `skipCache` is omitted — bypasses the cache and forces fresh extraction.",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XUserIdHeader"
+          },
+          {
+            "$ref": "#/components/parameters/CacheControlHeader"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExtractUrlRequest"
+              },
+              "examples": {
+                "webpage": {
+                  "summary": "Website recipe URL",
+                  "value": {
+                    "url": "https://example.com/recipes/classic-pancakes"
+                  }
+                },
+                "videoWithOptions": {
+                  "summary": "Video URL with language hint and cache bypass",
+                  "value": {
+                    "url": "https://www.instagram.com/p/Df_ztIyOL-Y/",
+                    "language": "en",
+                    "skipCache": true
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Immediate cache hit for the requested URL.",
+            "headers": {
+              "X-Cache": {
+                "$ref": "#/components/headers/XCacheHeader"
+              },
+              "X-Extraction-Method": {
+                "$ref": "#/components/headers/XExtractionMethodHeader"
+              },
+              "X-Source-Url": {
+                "$ref": "#/components/headers/XSourceUrlHeader"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CachedExtractionResponse"
+                },
+                "example": {
+                  "status": "completed",
+                  "stage": "completed",
+                  "sourceUrl": "https://example.com/recipes/classic-pancakes",
+                  "result": {
+                    "recipe": {
+                      "@context": "https://schema.org",
+                      "@type": "Recipe",
+                      "name": "Classic Pancakes",
+                      "description": "Fluffy homemade pancakes made with pantry staples.",
+                      "url": "https://example.com/recipes/classic-pancakes",
+                      "author": {
+                        "@type": "Person",
+                        "name": "Jane Doe"
+                      },
+                      "prepTime": "PT10M",
+                      "cookTime": "PT15M",
+                      "totalTime": "PT25M",
+                      "recipeYield": "4 servings",
+                      "recipeCategory": "Breakfast",
+                      "recipeCuisine": "American",
+                      "keywords": "pancakes, breakfast, quick",
+                      "recipeIngredient": [
+                        "200g all-purpose flour",
+                        "2 eggs",
+                        "250ml milk",
+                        "1 pinch of salt"
+                      ],
+                      "recipeInstructions": [
+                        {
+                          "@type": "HowToStep",
+                          "text": "Whisk flour, eggs, milk, and salt until smooth."
+                        },
+                        {
+                          "@type": "HowToStep",
+                          "text": "Cook spoonfuls of batter in a buttered pan until golden on both sides."
+                        }
+                      ]
+                    },
+                    "method": "json-ld",
+                    "sourceUrl": "https://example.com/recipes/classic-pancakes",
+                    "cacheStatus": "hit"
+                  }
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Extraction job accepted and queued, or coalesced onto an existing active job for the same owner.",
+            "headers": {
+              "Location": {
+                "$ref": "#/components/headers/LocationHeader"
+              },
+              "X-Job-Deduplicated": {
+                "$ref": "#/components/headers/XJobDeduplicatedHeader"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobSnapshot"
+                },
+                "example": {
+                  "id": "job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b",
+                  "lane": "webpage",
+                  "status": "queued",
+                  "stage": "queued",
+                  "queuePosition": 1,
+                  "sourceUrl": "https://example.com/recipes/classic-pancakes",
+                  "createdAt": "2026-01-15T10:00:00.000Z",
+                  "updatedAt": "2026-01-15T10:00:00.000Z",
+                  "statusUrl": "/jobs/job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b",
+                  "eventsUrl": "/jobs/job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b/events"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        }
+      }
+    },
+    "/jobs/extract/text": {
+      "post": {
+        "operationId": "submitTextExtractionJob",
+        "tags": [
+          "Extraction Jobs"
+        ],
+        "summary": "Submit plain text for recipe extraction",
+        "description": "Enqueues an asynchronous LLM extraction job for raw recipe text. Plain-text extractions are never cached.",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/XUserIdHeader"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExtractTextRequest"
+              },
+              "example": {
+                "text": "200g flour, 2 eggs, 250ml milk, pinch of salt. Whisk together and fry in butter."
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Extraction job accepted and queued.",
+            "headers": {
+              "Location": {
+                "$ref": "#/components/headers/LocationHeader"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobSnapshot"
+                },
+                "example": {
+                  "id": "job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6c",
+                  "lane": "text",
+                  "status": "queued",
+                  "stage": "queued",
+                  "queuePosition": 1,
+                  "createdAt": "2026-01-15T10:00:00.000Z",
+                  "updatedAt": "2026-01-15T10:00:00.000Z",
+                  "statusUrl": "/jobs/job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6c",
+                  "eventsUrl": "/jobs/job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6c/events"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        }
+      }
+    },
+    "/jobs/{id}": {
+      "get": {
+        "operationId": "getExtractionJob",
+        "tags": [
+          "Extraction Jobs"
+        ],
+        "summary": "Get extraction job status and result",
+        "description": "Returns the current snapshot for an extraction job owned by the authenticated caller (and matching `X-User-Id` if used on submission). Returns `404 JOB_NOT_FOUND` for unknown jobs or jobs belonging to another owner.",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/JobIdParam"
+          },
+          {
+            "$ref": "#/components/parameters/XUserIdHeader"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current job snapshot.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobSnapshot"
+                },
+                "examples": {
+                  "queued": {
+                    "summary": "Queued job",
+                    "value": {
+                      "id": "job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b",
+                      "lane": "webpage",
+                      "status": "queued",
+                      "stage": "queued",
+                      "queuePosition": 1,
+                      "sourceUrl": "https://example.com/recipes/classic-pancakes",
+                      "createdAt": "2026-01-15T10:00:00.000Z",
+                      "updatedAt": "2026-01-15T10:00:00.000Z",
+                      "statusUrl": "/jobs/job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b",
+                      "eventsUrl": "/jobs/job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b/events"
+                    }
+                  },
+                  "completed": {
+                    "summary": "Completed job",
+                    "value": {
+                      "id": "job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b",
+                      "lane": "webpage",
+                      "status": "completed",
+                      "stage": "completed",
+                      "sourceUrl": "https://example.com/recipes/classic-pancakes",
+                      "createdAt": "2026-01-15T10:00:00.000Z",
+                      "updatedAt": "2026-01-15T10:00:02.450Z",
+                      "startedAt": "2026-01-15T10:00:00.100Z",
+                      "completedAt": "2026-01-15T10:00:02.450Z",
+                      "result": {
+                        "recipe": {
+                          "@context": "https://schema.org",
+                          "@type": "Recipe",
+                          "name": "Classic Pancakes",
+                          "description": "Fluffy homemade pancakes made with pantry staples.",
+                          "url": "https://example.com/recipes/classic-pancakes",
+                          "author": {
+                            "@type": "Person",
+                            "name": "Jane Doe"
+                          },
+                          "prepTime": "PT10M",
+                          "cookTime": "PT15M",
+                          "totalTime": "PT25M",
+                          "recipeYield": "4 servings",
+                          "recipeCategory": "Breakfast",
+                          "recipeCuisine": "American",
+                          "keywords": "pancakes, breakfast, quick",
+                          "recipeIngredient": [
+                            "200g all-purpose flour",
+                            "2 eggs",
+                            "250ml milk",
+                            "1 pinch of salt"
+                          ],
+                          "recipeInstructions": [
+                            {
+                              "@type": "HowToStep",
+                              "text": "Whisk flour, eggs, milk, and salt until smooth."
+                            },
+                            {
+                              "@type": "HowToStep",
+                              "text": "Cook spoonfuls of batter in a buttered pan until golden on both sides."
+                            }
+                          ]
+                        },
+                        "method": "json-ld",
+                        "sourceUrl": "https://example.com/recipes/classic-pancakes",
+                        "cacheStatus": "miss"
+                      },
+                      "statusUrl": "/jobs/job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b",
+                      "eventsUrl": "/jobs/job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b/events"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/JobNotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
           }
         }
       },
-      "ErrorResponse": {
-        "type": "object",
-        "required": [
-          "error"
+      "delete": {
+        "operationId": "cancelExtractionJob",
+        "tags": [
+          "Extraction Jobs"
         ],
-        "properties": {
-          "error": {
-            "$ref": "#/components/schemas/ErrorDetail"
+        "summary": "Cancel a queued or running job",
+        "description": "Cancels a `queued` or `running` extraction job and propagates abort signals to in-flight HTTP, `yt-dlp`, transcription, and LLM work. Idempotent if the job is already `cancelled`; returns `409 JOB_NOT_CANCELLABLE` if already `completed` or `failed`.",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/JobIdParam"
+          },
+          {
+            "$ref": "#/components/parameters/XUserIdHeader"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Cancelled job snapshot.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobSnapshot"
+                },
+                "example": {
+                  "id": "job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b",
+                  "lane": "webpage",
+                  "status": "cancelled",
+                  "stage": "cancelled",
+                  "sourceUrl": "https://example.com/recipes/classic-pancakes",
+                  "createdAt": "2026-01-15T10:00:00.000Z",
+                  "updatedAt": "2026-01-15T10:00:01.000Z",
+                  "startedAt": "2026-01-15T10:00:00.100Z",
+                  "completedAt": "2026-01-15T10:00:01.000Z",
+                  "statusUrl": "/jobs/job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b",
+                  "eventsUrl": "/jobs/job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b/events"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/JobNotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/JobNotCancellable"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
+          }
+        }
+      }
+    },
+    "/jobs/{id}/events": {
+      "get": {
+        "operationId": "streamExtractionJobEvents",
+        "tags": [
+          "Extraction Jobs"
+        ],
+        "summary": "Stream job updates via Server-Sent Events",
+        "description": "Opens a `text/event-stream` SSE stream for real-time job lifecycle updates.\n\n- Emits an initial `snapshot` event (or immediate terminal `completed` / `failed` / `cancelled` event if already finished).\n- Emits `stage` events as the job transitions between extraction stages, and closes after emitting a terminal event.\n- Each SSE event's `data:` payload is a JSON-serialized `JobSnapshot`.\n- Emits periodic `: keepalive` comments while idle.\n- If a client reconnects with a non-empty `Last-Event-ID` after the job has already reached a terminal state, responds with `204 No Content` to stop browser `EventSource` reconnection loops.",
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "apiKeyAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/JobIdParam"
+          },
+          {
+            "$ref": "#/components/parameters/XUserIdHeader"
+          },
+          {
+            "$ref": "#/components/parameters/LastEventIdHeader"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Server-Sent Events stream where each `event:` is a `JobEventType` (`snapshot`, `stage`, `completed`, `failed`, or `cancelled`) and each `data:` line is a JSON-encoded `JobSnapshot`.",
+            "headers": {
+              "Cache-Control": {
+                "description": "Disables intermediary caching and buffering.",
+                "example": "no-cache, no-transform",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Accel-Buffering": {
+                "description": "Disables reverse-proxy buffering (e.g. nginx).",
+                "example": "no",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string",
+                  "description": "SSE wire stream containing `id`, `event` (`snapshot` | `stage` | `completed` | `failed` | `cancelled`), and `data` (JSON-encoded `JobSnapshot`) fields plus `: keepalive` comments."
+                },
+                "example": "id: job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b:0\nevent: snapshot\ndata: {\"id\":\"job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b\",\"lane\":\"webpage\",\"status\":\"queued\",\"stage\":\"queued\",\"queuePosition\":1,\"sourceUrl\":\"https://example.com/recipes/classic-pancakes\",\"createdAt\":\"2026-01-15T10:00:00.000Z\",\"updatedAt\":\"2026-01-15T10:00:00.000Z\",\"statusUrl\":\"/jobs/job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b\",\"eventsUrl\":\"/jobs/job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b/events\"}\n\nid: job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b:2\nevent: completed\ndata: {\"id\":\"job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b\",\"lane\":\"webpage\",\"status\":\"completed\",\"stage\":\"completed\",\"sourceUrl\":\"https://example.com/recipes/classic-pancakes\",\"createdAt\":\"2026-01-15T10:00:00.000Z\",\"updatedAt\":\"2026-01-15T10:00:02.450Z\",\"startedAt\":\"2026-01-15T10:00:00.100Z\",\"completedAt\":\"2026-01-15T10:00:02.450Z\",\"result\":{\"recipe\":{\"@context\":\"https://schema.org\",\"@type\":\"Recipe\",\"name\":\"Classic Pancakes\",\"description\":\"Fluffy homemade pancakes made with pantry staples.\",\"url\":\"https://example.com/recipes/classic-pancakes\",\"author\":{\"@type\":\"Person\",\"name\":\"Jane Doe\"},\"prepTime\":\"PT10M\",\"cookTime\":\"PT15M\",\"totalTime\":\"PT25M\",\"recipeYield\":\"4 servings\",\"recipeCategory\":\"Breakfast\",\"recipeCuisine\":\"American\",\"keywords\":\"pancakes, breakfast, quick\",\"recipeIngredient\":[\"200g all-purpose flour\",\"2 eggs\",\"250ml milk\",\"1 pinch of salt\"],\"recipeInstructions\":[{\"@type\":\"HowToStep\",\"text\":\"Whisk flour, eggs, milk, and salt until smooth.\"},{\"@type\":\"HowToStep\",\"text\":\"Cook spoonfuls of batter in a buttered pan until golden on both sides.\"}]},\"method\":\"json-ld\",\"sourceUrl\":\"https://example.com/recipes/classic-pancakes\",\"cacheStatus\":\"miss\"},\"statusUrl\":\"/jobs/job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b\",\"eventsUrl\":\"/jobs/job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b/events\"}\n\n"
+              }
+            }
+          },
+          "204": {
+            "description": "Job is already in a terminal state and a non-empty `Last-Event-ID` was provided; client should stop reconnecting."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/JobNotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
           }
         }
       }

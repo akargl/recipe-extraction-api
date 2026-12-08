@@ -1,66 +1,123 @@
-import { z } from "zod";
+import { z } from "zod/v4";
 
-export interface SchemaHowToStep {
-  "@type": "HowToStep";
-  text: string;
-  name?: string;
-  url?: string;
-  image?: string | string[];
-}
+const schemaImageValueSchema = z.union([
+  z.string(),
+  z.record(z.string(), z.unknown()),
+  z.array(z.union([z.string(), z.record(z.string(), z.unknown())])),
+]);
 
-export interface SchemaHowToSection {
-  "@type": "HowToSection";
-  name: string;
-  itemListElement: SchemaHowToStep[];
-}
+export const schemaHowToStepSchema = z
+  .looseObject({
+    "@type": z.literal("HowToStep"),
+    text: z.string().describe("Preparation step instruction text.").optional(),
+    name: z.string().describe("Optional short step title.").optional(),
+    url: z.url().optional(),
+    image: schemaImageValueSchema.optional(),
+  })
+  .meta({ id: "SchemaHowToStep" });
 
-export interface SchemaPersonOrOrg {
-  "@type": "Person" | "Organization";
-  name: string;
-  url?: string;
-}
+export type SchemaHowToStep = z.infer<typeof schemaHowToStepSchema>;
 
-export interface SchemaNutritionInformation {
-  "@type": "NutritionInformation";
-  calories?: string;
-  carbohydrateContent?: string;
-  cholesterolContent?: string;
-  fatContent?: string;
-  fiberContent?: string;
-  proteinContent?: string;
-  saturatedFatContent?: string;
-  servingSize?: string;
-  sodiumContent?: string;
-  sugarContent?: string;
-  transFatContent?: string;
-  unsaturatedFatContent?: string;
-}
+export const schemaHowToSectionSchema = z
+  .looseObject({
+    "@type": z.literal("HowToSection"),
+    name: z.string().describe("Section heading (e.g. 'For the crust').").optional(),
+    itemListElement: z.array(z.union([schemaHowToStepSchema, z.string()])),
+  })
+  .meta({ id: "SchemaHowToSection" });
+
+export type SchemaHowToSection = z.infer<typeof schemaHowToSectionSchema>;
+
+export const schemaPersonOrOrgSchema = z
+  .looseObject({
+    "@type": z.enum(["Person", "Organization"]),
+    name: z.string(),
+    url: z.url().optional(),
+  })
+  .meta({ id: "SchemaPersonOrOrg" });
+
+export type SchemaPersonOrOrg = z.infer<typeof schemaPersonOrOrgSchema>;
+
+export const schemaNutritionInformationSchema = z
+  .looseObject({
+    "@type": z.literal("NutritionInformation"),
+    calories: z.string().optional(),
+    carbohydrateContent: z.string().optional(),
+    cholesterolContent: z.string().optional(),
+    fatContent: z.string().optional(),
+    fiberContent: z.string().optional(),
+    proteinContent: z.string().optional(),
+    saturatedFatContent: z.string().optional(),
+    servingSize: z.string().optional(),
+    sodiumContent: z.string().optional(),
+    sugarContent: z.string().optional(),
+    transFatContent: z.string().optional(),
+    unsaturatedFatContent: z.string().optional(),
+  })
+  .meta({ id: "SchemaNutritionInformation" });
+
+export type SchemaNutritionInformation = z.infer<typeof schemaNutritionInformationSchema>;
 
 /**
  * Schema.org Recipe JSON-LD representation (https://schema.org/Recipe).
  * Allows additional schema.org properties when returned directly from an existing website JSON-LD.
  */
-export interface SchemaOrgRecipe {
-  "@context": "https://schema.org";
-  "@type": "Recipe";
-  name: string;
-  description?: string;
-  url?: string;
-  image?: string | string[] | Record<string, unknown> | Record<string, unknown>[];
-  author?: SchemaPersonOrOrg | SchemaPersonOrOrg[] | string;
-  datePublished?: string;
-  prepTime?: string;
-  cookTime?: string;
-  totalTime?: string;
-  recipeYield?: string | string[];
-  recipeCategory?: string | string[];
-  recipeCuisine?: string | string[];
-  keywords?: string | string[];
-  recipeIngredient?: string[];
-  recipeInstructions?: Array<SchemaHowToStep | SchemaHowToSection | string> | string;
-  nutrition?: SchemaNutritionInformation | Record<string, unknown>;
-  [key: string]: unknown;
-}
+export const schemaOrgRecipeSchema = z
+  .looseObject({
+    "@context": z.literal("https://schema.org"),
+    "@type": z.literal("Recipe"),
+    name: z.string().describe("Recipe title."),
+    description: z.string().optional(),
+    url: z.url().optional(),
+    image: schemaImageValueSchema.optional(),
+    author: z
+      .union([
+        schemaPersonOrOrgSchema,
+        z.string(),
+        z.record(z.string(), z.unknown()),
+        z.array(z.union([schemaPersonOrOrgSchema, z.string(), z.record(z.string(), z.unknown())])),
+      ])
+      .optional(),
+    datePublished: z.string().optional(),
+    prepTime: z.string().describe("ISO 8601 duration (e.g. `PT15M`).").optional(),
+    cookTime: z.string().describe("ISO 8601 duration (e.g. `PT45M`).").optional(),
+    totalTime: z.string().describe("ISO 8601 duration (e.g. `PT1H`).").optional(),
+    recipeYield: z
+      .union([z.string(), z.number(), z.array(z.union([z.string(), z.number()]))])
+      .optional(),
+    recipeCategory: z.union([z.string(), z.array(z.string())]).optional(),
+    recipeCuisine: z.union([z.string(), z.array(z.string())]).optional(),
+    keywords: z.union([z.string(), z.array(z.string())]).optional(),
+    recipeIngredient: z
+      .array(z.string())
+      .describe(
+        "Ordered ingredient strings. Named ingredient groups produced by LLM extraction are prefixed with `# ` (e.g. `# For the sauce`).",
+      )
+      .optional(),
+    recipeInstructions: z
+      .union([
+        z.array(
+          z.union([
+            schemaHowToStepSchema,
+            schemaHowToSectionSchema,
+            z.string(),
+            z.record(z.string(), z.unknown()),
+          ]),
+        ),
+        z.string(),
+      ])
+      .optional(),
+    nutrition: z
+      .union([schemaNutritionInformationSchema, z.record(z.string(), z.unknown())])
+      .optional(),
+  })
+  .meta({
+    id: "SchemaOrgRecipe",
+    description:
+      "Schema.org Recipe JSON-LD object (`https://schema.org/Recipe`). May include additional Schema.org properties when returned directly from existing website JSON-LD.",
+  });
+
+export type SchemaOrgRecipe = z.infer<typeof schemaOrgRecipeSchema>;
 
 export interface RecipeSourceMetadata {
   url?: string;

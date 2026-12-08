@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
-import { z } from "zod";
+import { z } from "zod/v4";
 import { parseApiKeysEnv, type AuthConfig } from "./auth/api-key.js";
 import { AppError } from "./errors.js";
 
@@ -16,7 +16,7 @@ const envSchema = z.object({
 
   OLLAMA_BASE_URL: z.string().url().default("http://127.0.0.1:11434"),
   OLLAMA_MODEL: z.string().min(1).default("qwen3.5:latest"),
-  OLLAMA_THINK: booleanStringSchema.default("false"),
+  OLLAMA_THINK: booleanStringSchema.default(false),
   OLLAMA_TIMEOUT_MS: z.coerce.number().int().positive().default(180_000),
 
   OPENAI_BASE_URL: z.string().url().default("https://api.openai.com/v1"),
@@ -51,7 +51,7 @@ const envSchema = z.object({
   FETCH_TIMEOUT_MS: z.coerce.number().int().positive().default(20_000),
   FETCH_MAX_BYTES: z.coerce.number().int().positive().default(5 * 1024 * 1024),
 
-  CACHE_ENABLED: booleanStringSchema.default("true"),
+  CACHE_ENABLED: booleanStringSchema.default(true),
   CACHE_DB_PATH: z.string().min(1).default("./data/recipe-cache.sqlite"),
   CACHE_TTL_MS: z.coerce.number().int().min(0).default(0),
 
@@ -79,7 +79,7 @@ const envSchema = z.object({
   for (const [key, limit] of laneCaps) {
     if (limit > data.JOBS_MAX_QUEUE_SIZE) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         path: [key],
         message: `${key} (${limit}) cannot exceed JOBS_MAX_QUEUE_SIZE (${data.JOBS_MAX_QUEUE_SIZE}).`,
       });
