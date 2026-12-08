@@ -11,6 +11,7 @@ import {
   buildSchemaOrgRecipe,
   llmRecipeExtractionResultSchema,
   llmRecipeOutputSchema,
+  resolveRecipeIngredients,
   type RecipeSourceMetadata,
   type SchemaOrgRecipe,
 } from "../schema/recipe.js";
@@ -50,17 +51,32 @@ Core rules:
 2. Assess completeness honestly:
    - Set isComplete=true ONLY if BOTH ingredients AND preparation steps are present in the provided text.
    - If only ingredients are listed (without how to prepare them) OR only preparation steps are given without ingredients, set hasRecipe=true and isComplete=false.
-3. Preserve ingredients and instructions faithfully — NEVER modify them:
+3. Preserve ingredients and their groups faithfully — NEVER modify or drop them:
    - Keep the exact original language of the recipe. Never translate.
-   - Keep every ingredient, quantity, unit, brand name, alternative, and parenthetical note as provided. Never convert units (e.g. g to cups), never scale quantities, never invent missing measurements, and never drop ingredients.
-   - If the source groups ingredients under sub-sections (e.g. "For the dough", "For the sauce"), keep all ingredients in order and do not merge duplicate entries across sections; include the section context in parentheses only if needed to avoid ambiguity.
-   - Keep preparation instructions faithful to the source, preserving temperatures, times, equipment, and order. Never invent extra steps or ingredients.
+   - Keep EVERY ingredient, quantity, unit, brand name, alternative, and parenthetical note in exact original order — including short or unmeasured items like "Salt", "Pepper", or "Squeeze of lemon". Never convert units (e.g. g to cups), never scale quantities, never invent missing measurements, never drop ingredients, and NEVER deduplicate ingredients that appear in multiple groups.
+   - Preserve ingredient sub-groups using ingredientSections:
+     * If the source groups ingredients under sub-headings (e.g. "For the filling:", "For the dressing:", "Für die Soße:"), create one ingredientSections entry per group with sectionName set to the exact heading text (without trailing colon).
+     * If main ingredients appear without a group heading (or only under a generic top-level label like "Ingredients:", "Zutaten:", or "RECIPE:"), put them in an entry with sectionName: null. Keep any subsequent named sub-groups (e.g. "Für die Soße") in their own entries with sectionName set.
+     * Never invent group headings that are not in the source, and never put generic labels like "Ingredients", "Zutaten", or "RECIPE" in sectionName.
+4. Preserve preparation instructions faithfully and completely:
+   - ALWAYS put ALL preparation steps into instructionSections (never leave instructionSections empty when the source has preparation steps).
+   - Capture EVERY step from step 1 to the final step in exact original order. NEVER skip initial setup steps (such as preheating the oven, heating a pan, greasing/lining a tin, or boiling water) or final assembly/serving steps.
+   - Watch carefully for instructions that begin immediately after the ingredients list (e.g. "1. Preheat the oven...") without an explicit "Instructions" or "Method" heading.
+   - Preserve exact temperatures, times, equipment, and wording. Never invent extra steps.
+   - Structure instructionSections as follows:
+     * When the instructions are a single list (with no sub-headings, or only a generic top-level heading like "Instructions", "Directions", "Method", or "Zubereitung"), return ONE section object with sectionName: null and ALL steps in its steps array: [{ "sectionName": null, "steps": ["...", "..."] }].
+     * Only split into multiple sections with non-null sectionName when the instructions themselves have explicit sub-headings (e.g. "For the crust:", "Assembly:"). Do not invent section names or copy ingredient group headings onto an ungrouped instruction list.
    - For spoken transcripts only: you may omit non-recipe chatter (greetings, sponsor segments, "like and subscribe", filler words like "um"/"uh") and break continuous speech into clean sequential steps, while keeping every actual cooking instruction and ingredient nuance intact.
-4. Title:
+5. Title:
    - Use the title from the source when present.
    - If no title is provided, generate a concise, descriptive title in the same language as the recipe.
-5. Optional fields:
-   - Only fill prepTime, cookTime, totalTime (ISO 8601 durations like PT20M, PT1H15M), recipeYield, recipeCategory, recipeCuisine, keywords, author, description, and nutrition when explicitly stated or directly supported by the source. Otherwise set them to null.`;
+6. Times (prepTime, cookTime, totalTime) — STRICTLY EXPLICIT ONLY:
+   - Fill prepTime, cookTime, or totalTime (ISO 8601 durations like PT15M, PT1H15M) ONLY when the source explicitly states a dedicated recipe-level time (e.g. "Prep time: 15 min", "Cook time: 30 min", "Backzeit: 45 Min.", "Total time: 45 min", "Ready in 20 minutes").
+   - NEVER guess, estimate, or infer prepTime, cookTime, or totalTime.
+   - NEVER copy, pick, or sum durations that appear only inside individual instruction steps (e.g. "bake for 10 minutes", "fry for 2-3 minutes", "simmer for 5 minutes") into prepTime, cookTime, or totalTime. If no dedicated recipe-level time is stated, set prepTime, cookTime, and totalTime to null.
+7. Other optional fields:
+   - You may infer reasonable recipeCategory (e.g. "Lunch", "Dinner", "Dessert", "Hauptgericht"), recipeCuisine (e.g. "Italian", "Levantine", "Asiatisch"), and keywords from the recipe content (in the same language as the recipe) even when not explicitly stated.
+   - Only fill recipeYield, author, description, and nutrition when explicitly stated in the source. Otherwise set them to null.`;
 
 /**
  * Parses JSON returned by an LLM, tolerating optional Markdown fences or surrounding prose.
@@ -209,7 +225,7 @@ export class LlmRecipeExtractor {
       };
     }
 
-    const hasIngredients = result.recipe.recipeIngredient.length > 0;
+    const hasIngredients = resolveRecipeIngredients(result.recipe).length > 0;
     const hasSteps = result.recipe.instructionSections.some((s) => s.steps.length > 0);
     if (!hasIngredients && !hasSteps) {
       return {

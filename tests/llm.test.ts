@@ -4,6 +4,7 @@ import { loadConfig } from "../src/config.js";
 import { AppError } from "../src/errors.js";
 import { createLlmModel } from "../src/llm/factory.js";
 import { LlmRecipeExtractor, parseLlmJson } from "../src/llm/recipe-extractor.js";
+import { buildSchemaOrgRecipe, extractedRecipePayloadSchema } from "../src/schema/recipe.js";
 
 describe("parseLlmJson", () => {
   it("parses raw JSON, fenced JSON, and JSON wrapped in prose", () => {
@@ -178,7 +179,9 @@ describe("createLlmModel & LlmRecipeExtractor", () => {
                   recipeCuisine: null,
                   keywords: null,
                   author: null,
-                  recipeIngredient: ["1 slice sourdough", "1 tsp salted butter"],
+                  ingredientSections: [
+                    { sectionName: null, ingredients: ["1 slice sourdough", "1 tsp salted butter"] },
+                  ],
                   instructionSections: [
                     { sectionName: null, steps: ["Toast bread and spread butter."] },
                   ],
@@ -215,6 +218,10 @@ describe("createLlmModel & LlmRecipeExtractor", () => {
     expect(assessment.hasRecipe).toBe(true);
     expect(assessment.recipe?.name).toBe("Salted Butter Toast");
     expect(assessment.recipe?.totalTime).toBe("PT5M");
+    expect(assessment.recipe?.recipeIngredient).toEqual([
+      "1 slice sourdough",
+      "1 tsp salted butter",
+    ]);
   });
 
   it("recovers valid JSON even when a model omits nullable fields or wraps output in markdown fences", async () => {
@@ -247,5 +254,118 @@ describe("createLlmModel & LlmRecipeExtractor", () => {
     expect(assessment.isComplete).toBe(true);
     expect(assessment.recipe?.name).toBe("Quick Oats");
     expect(assessment.recipe?.recipeIngredient).toEqual(["50g oats", "200ml milk"]);
+  });
+
+  it("formats grouped ingredientSections with # prefix headings and strips generic headings", () => {
+    const groupedPayload = extractedRecipePayloadSchema.parse({
+      name: "Lahmacun",
+      ingredientSections: [
+        {
+          sectionName: "TOFU FILLING:",
+          ingredients: ["TOFU FILLING:", "¼ white onion", "¼ tsp salt"],
+        },
+        {
+          sectionName: null,
+          ingredients: ["2 white tortillas/thin flatbreads"],
+        },
+        {
+          sectionName: "# ONION SALAD",
+          ingredients: ["1/2 large red onions, thinly sliced", "1 tsp sumac"],
+        },
+        {
+          sectionName: "TAHINI YOGHURT #",
+          ingredients: ["65g soy yoghurt", "Salt"],
+        },
+      ],
+      instructionSections: [
+        {
+          sectionName: "Instructions",
+          steps: ["Preheat your oven to 230 degrees fan.", "Bake for 5-7 minutes."],
+        },
+      ],
+    });
+
+    const groupedRecipe = buildSchemaOrgRecipe(groupedPayload);
+    expect(groupedRecipe.recipeIngredient).toEqual([
+      "# TOFU FILLING",
+      "¼ white onion",
+      "¼ tsp salt",
+      "2 white tortillas/thin flatbreads",
+      "# ONION SALAD",
+      "1/2 large red onions, thinly sliced",
+      "1 tsp sumac",
+      "# TAHINI YOGHURT",
+      "65g soy yoghurt",
+      "Salt",
+    ]);
+    expect(groupedRecipe.prepTime).toBeUndefined();
+    expect(groupedRecipe.cookTime).toBeUndefined();
+    expect(groupedRecipe.totalTime).toBeUndefined();
+    expect(groupedRecipe.recipeInstructions).toEqual([
+      { "@type": "HowToStep", text: "Preheat your oven to 230 degrees fan." },
+      { "@type": "HowToStep", text: "Bake for 5-7 minutes." },
+    ]);
+
+    const mixedPayload = extractedRecipePayloadSchema.parse({
+      name: "Vegane asiatische Hack-Noodles",
+      ingredientSections: [
+        {
+          sectionName: "Zutaten:",
+          ingredients: ["130 g vegane asiatische Nudeln", "200 g veganes Hack"],
+        },
+        {
+          sectionName: "Für die Soße:",
+          ingredients: ["2 EL Sojasoße", "1 EL Hoisinsoße"],
+        },
+      ],
+      instructionSections: [
+        {
+          sectionName: "Zubereitung:",
+          steps: ["Nudeln nach Packungsanleitung garen."],
+        },
+      ],
+    });
+
+    const mixedRecipe = buildSchemaOrgRecipe(mixedPayload);
+    expect(mixedRecipe.recipeIngredient).toEqual([
+      "130 g vegane asiatische Nudeln",
+      "200 g veganes Hack",
+      "# Für die Soße",
+      "2 EL Sojasoße",
+      "1 EL Hoisinsoße",
+    ]);
+    expect(mixedRecipe.recipeInstructions).toEqual([
+      { "@type": "HowToStep", text: "Nudeln nach Packungsanleitung garen." },
+    ]);
+  });
+
+  it("preserves explicit multi-part instructionSections as HowToSection entries", () => {
+    const payload = extractedRecipePayloadSchema.parse({
+      name: "Lemon Tart",
+      ingredientSections: [{ sectionName: null, ingredients: ["200g flour", "3 lemons"] }],
+      instructionSections: [
+        { sectionName: "For the crust:", steps: ["Press dough into pan.", "Bake 15 min."] },
+        { sectionName: "For the filling:", steps: ["Whisk lemon curd and pour into crust."] },
+      ],
+    });
+
+    const recipe = buildSchemaOrgRecipe(payload);
+    expect(recipe.recipeInstructions).toEqual([
+      {
+        "@type": "HowToSection",
+        name: "For the crust",
+        itemListElement: [
+          { "@type": "HowToStep", text: "Press dough into pan." },
+          { "@type": "HowToStep", text: "Bake 15 min." },
+        ],
+      },
+      {
+        "@type": "HowToSection",
+        name: "For the filling",
+        itemListElement: [
+          { "@type": "HowToStep", text: "Whisk lemon curd and pour into crust." },
+        ],
+      },
+    ]);
   });
 });
