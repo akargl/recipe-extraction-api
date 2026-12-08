@@ -24,6 +24,7 @@ const server = serve(
     console.log(
       `Recipe Extraction API listening on http://${info.address}:${info.port} ` +
         `(llm=${deps.healthInfo.llmProvider}:${deps.healthInfo.llmModel}, ` +
+        `video=${deps.healthInfo.videoProvider ?? "unknown"}, ` +
         `transcription=${deps.healthInfo.transcriptionProvider}, ` +
         `cache=${cacheStatus}, ` +
         `auth=${authStatus}, ` +

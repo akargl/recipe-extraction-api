@@ -29,6 +29,16 @@ const envSchema = z.object({
   ANTHROPIC_MODEL: z.string().min(1).default("claude-sonnet-4-20250514"),
   ANTHROPIC_TIMEOUT_MS: z.coerce.number().int().positive().default(60_000),
 
+  VIDEO_PROVIDER: z.enum(["ytdlp", "importly"]).default("ytdlp"),
+
+  IMPORTLY_BASE_URL: z.string().url().default("https://api.importly.io"),
+  IMPORTLY_API_KEY: z.string().optional(),
+  IMPORTLY_TIMEOUT_MS: z.coerce.number().int().positive().max(3_600_000).default(180_000),
+  IMPORTLY_POLL_INTERVAL_MS: z.coerce.number().int().min(200).max(30_000).default(1_500),
+  IMPORTLY_WAIT_SECONDS: z.coerce.number().int().min(0).max(60).default(30),
+  IMPORTLY_TRANSCRIBE_MODE: z.enum(["auto", "captions", "ai"]).default("auto"),
+  IMPORTLY_MAX_COST_DOLLARS: z.coerce.number().finite().min(0.003).optional(),
+
   TRANSCRIPTION_PROVIDER: z.enum(["whisper-cli", "openai"]).default("whisper-cli"),
 
   WHISPER_CLI_PATH: z.string().min(1).default("whisper-cli"),
@@ -85,6 +95,28 @@ const envSchema = z.object({
       });
     }
   }
+
+  if (data.VIDEO_PROVIDER === "importly") {
+    if (!data.IMPORTLY_API_KEY) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["IMPORTLY_API_KEY"],
+        message: "IMPORTLY_API_KEY must be set when VIDEO_PROVIDER=importly.",
+      });
+    }
+
+    if (
+      data.IMPORTLY_TRANSCRIBE_MODE === "ai" &&
+      data.IMPORTLY_MAX_COST_DOLLARS !== undefined &&
+      data.IMPORTLY_MAX_COST_DOLLARS < 0.01
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["IMPORTLY_MAX_COST_DOLLARS"],
+        message: "IMPORTLY_MAX_COST_DOLLARS must be at least 0.01 when IMPORTLY_TRANSCRIBE_MODE=ai.",
+      });
+    }
+  }
 });
 
 export interface AppConfig {
@@ -111,6 +143,18 @@ export interface AppConfig {
       apiKey?: string;
       model: string;
       timeoutMs: number;
+    };
+  };
+  video: {
+    provider: "ytdlp" | "importly";
+    importly: {
+      baseUrl: string;
+      apiKey?: string;
+      timeoutMs: number;
+      pollIntervalMs: number;
+      waitSeconds: number;
+      transcribeMode: "auto" | "captions" | "ai";
+      maxCostDollars?: number;
     };
   };
   transcription: {
@@ -228,6 +272,20 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
         model: data.ANTHROPIC_MODEL,
         timeoutMs: data.ANTHROPIC_TIMEOUT_MS,
         ...(data.ANTHROPIC_API_KEY !== undefined ? { apiKey: data.ANTHROPIC_API_KEY } : {}),
+      },
+    },
+    video: {
+      provider: data.VIDEO_PROVIDER,
+      importly: {
+        baseUrl: data.IMPORTLY_BASE_URL.replace(/\/+$/, ""),
+        ...(data.IMPORTLY_API_KEY !== undefined ? { apiKey: data.IMPORTLY_API_KEY } : {}),
+        timeoutMs: data.IMPORTLY_TIMEOUT_MS,
+        pollIntervalMs: data.IMPORTLY_POLL_INTERVAL_MS,
+        waitSeconds: data.IMPORTLY_WAIT_SECONDS,
+        transcribeMode: data.IMPORTLY_TRANSCRIBE_MODE,
+        ...(data.IMPORTLY_MAX_COST_DOLLARS !== undefined
+          ? { maxCostDollars: data.IMPORTLY_MAX_COST_DOLLARS }
+          : {}),
       },
     },
     transcription: {

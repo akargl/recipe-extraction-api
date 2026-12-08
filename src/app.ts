@@ -23,7 +23,6 @@ import { RecipeExtractionService } from "./extractors/service.js";
 import type { ExtractionResult } from "./extractors/types.js";
 import { VideoRecipeExtractor } from "./extractors/video.js";
 import { WebpageRecipeExtractor } from "./extractors/webpage.js";
-import { YtDlpDownloader } from "./extractors/ytdlp.js";
 import { LocalExtractionJobQueue } from "./jobs/local-job-queue.js";
 import { SqliteJobQueueStore } from "./jobs/sqlite-job-store.js";
 import {
@@ -52,13 +51,14 @@ import {
   healthResponseSchema,
   type ExtractUrlBody,
 } from "./schema/requests.js";
-import { createTranscriber } from "./transcription/factory.js";
+import { createVideoSourceProvider } from "./video/factory.js";
 
 export interface AppDependencies {
   jobQueue: ExtractionJobQueue;
   healthInfo: {
     llmProvider: string;
     llmModel: string;
+    videoProvider?: string;
     transcriptionProvider: string;
     cache?: {
       enabled: boolean;
@@ -74,16 +74,7 @@ export interface AppDependencies {
 export function createDependenciesFromConfig(config: AppConfig): AppDependencies {
   const llm = createLlmModel(config.llm);
   const llmExtractor = new LlmRecipeExtractor(llm.model, { timeoutMs: llm.timeoutMs });
-  const transcriber = createTranscriber(config.transcription, config.media);
-
-  const downloader = new YtDlpDownloader({
-    binaryPath: config.media.ytdlpPath,
-    timeoutMs: config.media.ytdlpTimeoutMs,
-    ...(config.media.cookiesFile !== undefined ? { cookiesFile: config.media.cookiesFile } : {}),
-    ...(config.media.cookiesFromBrowser !== undefined
-      ? { cookiesFromBrowser: config.media.cookiesFromBrowser }
-      : {}),
-  });
+  const videoSource = createVideoSourceProvider(config);
 
   let cache: RecipeCache | undefined;
   if (config.cache.enabled) {
@@ -94,7 +85,7 @@ export function createDependenciesFromConfig(config: AppConfig): AppDependencies
   }
 
   const webpageExtractor = new WebpageRecipeExtractor(llmExtractor, config.http);
-  const videoExtractor = new VideoRecipeExtractor(downloader, transcriber, llmExtractor);
+  const videoExtractor = new VideoRecipeExtractor(videoSource.provider, llmExtractor);
   const service = new RecipeExtractionService(webpageExtractor, videoExtractor, llmExtractor, cache);
 
   const jobStore = new SqliteJobQueueStore({
@@ -118,7 +109,8 @@ export function createDependenciesFromConfig(config: AppConfig): AppDependencies
     healthInfo: {
       llmProvider: llm.providerName,
       llmModel: llm.modelId,
-      transcriptionProvider: transcriber.name,
+      videoProvider: videoSource.providerName,
+      transcriptionProvider: videoSource.transcriptionProviderName,
       cache: {
         enabled: cache !== undefined,
         backend: cache?.backend ?? "none",
@@ -233,7 +225,7 @@ export function createApp(deps: AppDependencies): Hono<AppEnv> {
       operationId: "getHealth",
       summary: "Health check and queue statistics",
       description:
-        "Returns service status, active LLM and transcription providers, cache backend, authentication status, and live per-lane job queue counts.",
+        "Returns service status, active LLM, video, and transcription providers, cache backend, authentication status, and live per-lane job queue counts.",
       security: [],
       responses: {
         200: {
@@ -246,6 +238,9 @@ export function createApp(deps: AppDependencies): Hono<AppEnv> {
                 llm: {
                   provider: "ollama",
                   model: "qwen3.5:latest",
+                },
+                video: {
+                  provider: "ytdlp",
                 },
                 transcription: {
                   provider: "whisper-cli",
@@ -293,6 +288,9 @@ export function createApp(deps: AppDependencies): Hono<AppEnv> {
           provider: deps.healthInfo.llmProvider,
           model: deps.healthInfo.llmModel,
         },
+        ...(deps.healthInfo.videoProvider !== undefined
+          ? { video: { provider: deps.healthInfo.videoProvider } }
+          : {}),
         transcription: {
           provider: deps.healthInfo.transcriptionProvider,
         },

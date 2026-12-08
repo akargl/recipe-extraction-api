@@ -82,8 +82,13 @@ export const healthResponseSchema = z
       provider: z.string().meta({ examples: ["ollama", "openai", "anthropic"] }),
       model: z.string().meta({ examples: ["qwen3.5:latest"] }),
     }),
+    video: z
+      .object({
+        provider: z.string().meta({ examples: ["ytdlp", "importly"] }),
+      })
+      .optional(),
     transcription: z.object({
-      provider: z.string().meta({ examples: ["whisper-cli", "openai"] }),
+      provider: z.string().meta({ examples: ["whisper-cli", "openai-whisper", "importly"] }),
     }),
     cache: z
       .object({

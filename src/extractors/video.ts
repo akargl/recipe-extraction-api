@@ -1,18 +1,14 @@
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { AppError } from "../errors.js";
 import type { LlmRecipeExtractor } from "../llm/recipe-extractor.js";
 import type { RecipeSourceMetadata, SchemaOrgRecipe } from "../schema/recipe.js";
-import type { Transcriber } from "../transcription/types.js";
 import {
   assertPublicHostnameOrIp,
   canonicalizeSourceUrl,
   classifyUrl,
   parseHttpUrl,
 } from "../utils/url.js";
+import type { VideoMetadata, VideoSourceProvider, VideoTranscript } from "../video/types.js";
 import type { ExtractionResult, StageCallback } from "./types.js";
-import type { MediaDownloader, VideoMetadata } from "./ytdlp.js";
 
 export interface VideoExtractOptions {
   language?: string;
@@ -66,8 +62,7 @@ function buildCombinedTranscriptInput(
 
 export class VideoRecipeExtractor {
   constructor(
-    private readonly downloader: MediaDownloader,
-    private readonly transcriber: Transcriber,
+    private readonly videoProvider: VideoSourceProvider,
     private readonly llmExtractor: LlmRecipeExtractor,
   ) {}
 
@@ -75,7 +70,10 @@ export class VideoRecipeExtractor {
     const signal = options?.signal;
     signal?.throwIfAborted();
     options?.onStage?.("fetching_metadata", "Fetching video metadata");
-    const metadata = await this.downloader.fetchMetadata(url.href, signal);
+    const metadata = await this.videoProvider.fetchMetadata(url, {
+      ...(options?.onStage !== undefined ? { onStage: options.onStage } : {}),
+      ...(signal !== undefined ? { signal } : {}),
+    });
     const sourceUrl = resolveCanonicalVideoUrl(url, metadata);
     const sourceMeta = toSourceMetadata(sourceUrl, metadata);
 
@@ -105,78 +103,52 @@ export class VideoRecipeExtractor {
       }
     }
 
-    // Step 2: Try platform-provided subtitles / captions before downloading audio.
-    const hasPlatformSubs =
-      metadata.subtitles.length > 0 || metadata.automaticCaptions.length > 0;
-
-    if (hasPlatformSubs) {
+    // Step 2: Acquire transcript via the configured video provider (captions first, then audio STT).
+    try {
       signal?.throwIfAborted();
-      options?.onStage?.("downloading_subtitles", "Downloading platform subtitles");
-      const subDir = await mkdtemp(join(tmpdir(), "recipe-subs-"));
-      try {
-        const subtitleText = await this.downloader.downloadSubtitles(
-          url.href,
-          metadata,
-          subDir,
-          options?.language,
-          signal,
+      const firstTranscript = await this.videoProvider.fetchTranscript(url, {
+        metadata,
+        mode: "auto",
+        ...(options?.language !== undefined ? { language: options.language } : {}),
+        ...(options?.onStage !== undefined ? { onStage: options.onStage } : {}),
+        ...(signal !== undefined ? { signal } : {}),
+      });
+
+      if (firstTranscript) {
+        const extracted = await this.tryExtractFromTranscript(
+          metadata.description,
+          firstTranscript,
+          sourceMeta,
+          sourceUrl,
+          options,
         );
-        if (subtitleText && subtitleText.length >= MIN_USEFUL_TEXT_CHARS) {
+        if (extracted) {
+          return extracted;
+        }
+
+        // If platform subtitles/captions were too short or yielded no recipe, fall back to audio STT.
+        if (firstTranscript.source === "subtitles") {
           signal?.throwIfAborted();
-          options?.onStage?.("extracting_recipe", "Extracting recipe from video subtitles");
-          const combined = buildCombinedTranscriptInput(metadata.description, subtitleText);
-          const subAssessment = await this.llmExtractor.extract({
-            content: combined,
-            inputKind: "video-transcript",
-            metadata: sourceMeta,
+          const audioTranscript = await this.videoProvider.fetchTranscript(url, {
+            metadata,
+            mode: "audio",
+            ...(options?.language !== undefined ? { language: options.language } : {}),
+            ...(options?.onStage !== undefined ? { onStage: options.onStage } : {}),
             ...(signal !== undefined ? { signal } : {}),
           });
-          if (subAssessment.hasRecipe && subAssessment.recipe) {
-            return {
-              recipe: subAssessment.recipe,
-              method: "video-subtitles-llm",
+
+          if (audioTranscript) {
+            const audioExtracted = await this.tryExtractFromTranscript(
+              metadata.description,
+              audioTranscript,
+              sourceMeta,
               sourceUrl,
-            };
-          }
-        }
-      } finally {
-        await rm(subDir, { recursive: true, force: true });
-      }
-    }
-
-    // Step 3: Download audio track and transcribe with Whisper, then extract via LLM.
-    signal?.throwIfAborted();
-    options?.onStage?.("downloading_audio", "Downloading video audio track");
-    const audioDir = await mkdtemp(join(tmpdir(), "recipe-audio-"));
-    try {
-      const audioPath = await this.downloader.downloadAudio(url.href, audioDir, signal);
-      signal?.throwIfAborted();
-      options?.onStage?.("transcribing_audio", "Transcribing audio track");
-      const transcribeOpts =
-        options?.language !== undefined || signal !== undefined
-          ? {
-              ...(options?.language !== undefined ? { language: options.language } : {}),
-              ...(signal !== undefined ? { signal } : {}),
+              options,
+            );
+            if (audioExtracted) {
+              return audioExtracted;
             }
-          : undefined;
-      const transcript = await this.transcriber.transcribe(audioPath, transcribeOpts);
-
-      if (transcript.length >= MIN_USEFUL_TEXT_CHARS) {
-        signal?.throwIfAborted();
-        options?.onStage?.("extracting_recipe", "Extracting recipe from audio transcript");
-        const combined = buildCombinedTranscriptInput(metadata.description, transcript);
-        const audioAssessment = await this.llmExtractor.extract({
-          content: combined,
-          inputKind: "video-transcript",
-          metadata: sourceMeta,
-          ...(signal !== undefined ? { signal } : {}),
-        });
-        if (audioAssessment.hasRecipe && audioAssessment.recipe) {
-          return {
-            recipe: audioAssessment.recipe,
-            method: "video-audio-llm",
-            sourceUrl,
-          };
+          }
         }
       }
     } catch (err) {
@@ -192,8 +164,6 @@ export class VideoRecipeExtractor {
         };
       }
       throw err;
-    } finally {
-      await rm(audioDir, { recursive: true, force: true });
     }
 
     if (partialDescriptionRecipe) {
@@ -209,5 +179,46 @@ export class VideoRecipeExtractor {
       "Could not extract a recipe from the video description or audio transcript.",
       422,
     );
+  }
+
+  private async tryExtractFromTranscript(
+    description: string | undefined,
+    transcript: VideoTranscript,
+    sourceMeta: RecipeSourceMetadata,
+    sourceUrl: string,
+    options?: VideoExtractOptions,
+  ): Promise<ExtractionResult | undefined> {
+    const trimmed = transcript.text.trim();
+    if (trimmed.length < MIN_USEFUL_TEXT_CHARS) {
+      return undefined;
+    }
+
+    const signal = options?.signal;
+    signal?.throwIfAborted();
+    const isSubtitles = transcript.source === "subtitles";
+    options?.onStage?.(
+      "extracting_recipe",
+      isSubtitles
+        ? "Extracting recipe from video subtitles"
+        : "Extracting recipe from audio transcript",
+    );
+
+    const combined = buildCombinedTranscriptInput(description, trimmed);
+    const assessment = await this.llmExtractor.extract({
+      content: combined,
+      inputKind: "video-transcript",
+      metadata: sourceMeta,
+      ...(signal !== undefined ? { signal } : {}),
+    });
+
+    if (assessment.hasRecipe && assessment.recipe) {
+      return {
+        recipe: assessment.recipe,
+        method: isSubtitles ? "video-subtitles-llm" : "video-audio-llm",
+        sourceUrl,
+      };
+    }
+
+    return undefined;
   }
 }

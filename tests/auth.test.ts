@@ -16,6 +16,7 @@ import { LocalExtractionJobQueue } from "../src/jobs/local-job-queue.js";
 import { SqliteJobQueueStore } from "../src/jobs/sqlite-job-store.js";
 import type { JobSnapshot } from "../src/jobs/types.js";
 import { LlmRecipeExtractor } from "../src/llm/recipe-extractor.js";
+import { YtDlpVideoSourceProvider } from "../src/video/ytdlp-provider.js";
 
 interface Deferred<T> {
   promise: Promise<T>;
@@ -265,8 +266,10 @@ describe("API key authentication & X-User-Id owner isolation", () => {
     const service = new RecipeExtractionService(
       new WebpageRecipeExtractor(llm, { timeoutMs: 2000, maxBytes: 1024 }, fetcher),
       new VideoRecipeExtractor(
-        { fetchMetadata: vi.fn(), downloadSubtitles: vi.fn(), downloadAudio: vi.fn() },
-        { name: "mock", transcribe: vi.fn() },
+        new YtDlpVideoSourceProvider(
+          { fetchMetadata: vi.fn(), downloadSubtitles: vi.fn(), downloadAudio: vi.fn() },
+          { name: "mock", transcribe: vi.fn() },
+        ),
         llm,
       ),
       llm,

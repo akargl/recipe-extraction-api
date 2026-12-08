@@ -2,20 +2,10 @@ import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { AppError } from "../errors.js";
 import { runCommand } from "../utils/exec.js";
+import type { VideoMetadata } from "../video/types.js";
 import { parseSubtitleContent } from "./subtitles.js";
 
-export interface VideoMetadata {
-  title?: string;
-  description?: string;
-  uploader?: string;
-  channel?: string;
-  thumbnail?: string;
-  webpageUrl?: string;
-  language?: string;
-  duration?: number;
-  subtitles: string[];
-  automaticCaptions: string[];
-}
+export type { VideoMetadata };
 
 export interface MediaDownloader {
   fetchMetadata(url: string, signal?: AbortSignal): Promise<VideoMetadata>;
@@ -155,13 +145,13 @@ export class YtDlpDownloader implements MediaDownloader {
     signal?: AbortSignal,
   ): Promise<string | undefined> {
     const manualLang = selectSubtitleTrack(
-      metadata.subtitles,
+      metadata.subtitles ?? [],
       preferredLanguage,
       metadata.language,
     );
     const autoLang = manualLang
       ? undefined
-      : selectSubtitleTrack(metadata.automaticCaptions, preferredLanguage, metadata.language);
+      : selectSubtitleTrack(metadata.automaticCaptions ?? [], preferredLanguage, metadata.language);
 
     const chosenLang = manualLang ?? autoLang;
     if (!chosenLang) return undefined;

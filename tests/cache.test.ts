@@ -18,6 +18,7 @@ import { LocalExtractionJobQueue } from "../src/jobs/local-job-queue.js";
 import { SqliteJobQueueStore } from "../src/jobs/sqlite-job-store.js";
 import type { JobSnapshot } from "../src/jobs/types.js";
 import type { Transcriber } from "../src/transcription/types.js";
+import { YtDlpVideoSourceProvider } from "../src/video/ytdlp-provider.js";
 
 const tempDirs: string[] = [];
 
@@ -214,7 +215,10 @@ describe("RecipeExtractionService caching", () => {
       const llmExtractor = new LlmRecipeExtractor(llm);
       const service = new RecipeExtractionService(
         new WebpageRecipeExtractor(llmExtractor, { timeoutMs: 1000, maxBytes: 1024 }),
-        new VideoRecipeExtractor(downloader, transcriber, llmExtractor),
+        new VideoRecipeExtractor(
+          new YtDlpVideoSourceProvider(downloader, transcriber),
+          llmExtractor,
+        ),
         llmExtractor,
         cache,
       );
@@ -292,8 +296,10 @@ describe("RecipeExtractionService caching", () => {
       const service = new RecipeExtractionService(
         new WebpageRecipeExtractor(llmExtractor, { timeoutMs: 1000, maxBytes: 1024 }, fetcher),
         new VideoRecipeExtractor(
-          { fetchMetadata: vi.fn(), downloadSubtitles: vi.fn(), downloadAudio: vi.fn() },
-          { name: "mock", transcribe: vi.fn() },
+          new YtDlpVideoSourceProvider(
+            { fetchMetadata: vi.fn(), downloadSubtitles: vi.fn(), downloadAudio: vi.fn() },
+            { name: "mock", transcribe: vi.fn() },
+          ),
           llmExtractor,
         ),
         llmExtractor,
@@ -357,8 +363,10 @@ describe("RecipeExtractionService caching", () => {
       const service = new RecipeExtractionService(
         new WebpageRecipeExtractor(llmExtractor, { timeoutMs: 1000, maxBytes: 1024 }, fetcher),
         new VideoRecipeExtractor(
-          { fetchMetadata: vi.fn(), downloadSubtitles: vi.fn(), downloadAudio: vi.fn() },
-          { name: "mock", transcribe: vi.fn() },
+          new YtDlpVideoSourceProvider(
+            { fetchMetadata: vi.fn(), downloadSubtitles: vi.fn(), downloadAudio: vi.fn() },
+            { name: "mock", transcribe: vi.fn() },
+          ),
           llmExtractor,
         ),
         llmExtractor,
@@ -401,8 +409,10 @@ describe("RecipeExtractionService caching", () => {
       const service = new RecipeExtractionService(
         new WebpageRecipeExtractor(llmExtractor, { timeoutMs: 1000, maxBytes: 1024 }),
         new VideoRecipeExtractor(
-          { fetchMetadata: vi.fn(), downloadSubtitles: vi.fn(), downloadAudio: vi.fn() },
-          { name: "mock", transcribe: vi.fn() },
+          new YtDlpVideoSourceProvider(
+            { fetchMetadata: vi.fn(), downloadSubtitles: vi.fn(), downloadAudio: vi.fn() },
+            { name: "mock", transcribe: vi.fn() },
+          ),
           llmExtractor,
         ),
         llmExtractor,
@@ -478,8 +488,10 @@ describe("HTTP API cache controls & config", () => {
       const service = new RecipeExtractionService(
         new WebpageRecipeExtractor(llmExtractor, { timeoutMs: 1000, maxBytes: 1024 }, fetcher),
         new VideoRecipeExtractor(
-          { fetchMetadata: vi.fn(), downloadSubtitles: vi.fn(), downloadAudio: vi.fn() },
-          { name: "mock", transcribe: vi.fn() },
+          new YtDlpVideoSourceProvider(
+            { fetchMetadata: vi.fn(), downloadSubtitles: vi.fn(), downloadAudio: vi.fn() },
+            { name: "mock", transcribe: vi.fn() },
+          ),
           llmExtractor,
         ),
         llmExtractor,

@@ -12,15 +12,15 @@ TypeScript REST API built with [Hono](https://hono.dev/) that extracts recipes f
 - **Plain text** (`{ "text": "..." }`)
   - Extracts directly with the configured LLM while preserving original language, exact ingredients/quantities, and instructions.
 - **Instagram & YouTube** (`{ "url": "https://www.instagram.com/..." }` / `{ "url": "https://www.youtube.com/..." }`)
-  1. Fetches metadata & description via `yt-dlp` and tries extracting from the caption/description first.
-  2. If the description has no recipe or is incomplete (e.g. missing steps or ingredients), tries platform-provided subtitles/captions via `yt-dlp` (combining description + transcript).
-  3. If no usable subtitles exist, downloads the audio track via `yt-dlp`, transcribes via local `whisper-cli` (`whisper.cpp`) or an OpenAI-compatible Whisper API, and extracts from description + transcript.
+  1. Fetches metadata & description via the configured video provider (`yt-dlp` by default, or the [Importly](https://www.importly.io) API) and tries extracting from the caption/description first.
+  2. If the description has no recipe or is incomplete (e.g. missing steps or ingredients), acquires platform-provided subtitles/captions (combining description + transcript).
+  3. If no usable subtitles exist (or subtitles yield no recipe), transcribes audio via the configured provider (`yt-dlp` + local `whisper-cli` / OpenAI-compatible Whisper API, or Importly speech-to-text) and extracts from description + transcript.
 
 ## Setup
 
 Prerequisites:
 - Node.js 22+ & `pnpm`
-- `yt-dlp`, `ffmpeg`, and `whisper-cli` (`whisper.cpp`) for video/audio sources
+- `yt-dlp`, `ffmpeg`, and `whisper-cli` (`whisper.cpp`) for local video/audio extraction (not required when `VIDEO_PROVIDER=importly`)
 - Ollama running locally (or an OpenAI-compatible / Anthropic API key)
 
 ```bash
@@ -114,7 +114,8 @@ Cancel a `queued` or `running` job (propagating `AbortSignal` to in-flight HTTP 
 
 See [`.env.example`](./.env.example). LLM provider handling uses the [Vercel AI SDK](https://ai-sdk.dev/) (`ai-sdk-ollama`, `@ai-sdk/openai-compatible`, `@ai-sdk/anthropic`) and supports switching:
 - `LLM_PROVIDER`: `ollama` (default, e.g. `qwen3.5:latest` or `gemma4:latest`), `openai` (any OpenAI-compatible endpoint: OpenAI, OpenRouter, Groq, Gemini, etc.), or `anthropic`.
-- `TRANSCRIPTION_PROVIDER`: `whisper-cli` (local `whisper.cpp`, default) or `openai` (OpenAI Whisper, Groq Whisper, or local `whisper-server`).
+- `VIDEO_PROVIDER`: `ytdlp` (default — local `yt-dlp` + `TRANSCRIPTION_PROVIDER`) or `importly` ([Importly API](https://www.importly.io) for remote video metadata and caption/AI transcription, configured via `IMPORTLY_API_KEY`, `IMPORTLY_BASE_URL`, `IMPORTLY_TRANSCRIBE_MODE`, `IMPORTLY_WAIT_SECONDS`, `IMPORTLY_POLL_INTERVAL_MS`, `IMPORTLY_TIMEOUT_MS`, `IMPORTLY_MAX_COST_DOLLARS`). Video providers implement the `VideoSourceProvider` (`VideoMetadataProvider` + `VideoTranscriptProvider`) interfaces in `src/video/`.
+- `TRANSCRIPTION_PROVIDER`: `whisper-cli` (local `whisper.cpp`, default) or `openai` (OpenAI Whisper, Groq Whisper, or local `whisper-server`). Used when `VIDEO_PROVIDER=ytdlp`.
 - `CACHE_ENABLED`, `CACHE_DB_PATH`, `CACHE_TTL_MS`: persistent SQLite URL → recipe cache (`./data/recipe-cache.sqlite` by default, no expiration unless `CACHE_TTL_MS > 0`).
 - `AUTH_ENABLED`, `API_KEYS`: optional API key authentication (`<keyId>:<secret>` comma-separated list) protecting `/jobs/*` with per-key and optional `X-User-Id` job isolation.
 - `JOBS_DB_PATH`, `JOBS_CONCURRENCY_TEXT`, `JOBS_CONCURRENCY_WEBPAGE`, `JOBS_CONCURRENCY_VIDEO`, `JOBS_MAX_QUEUE_SIZE`, `JOBS_MAX_QUEUE_SIZE_{TEXT,WEBPAGE,VIDEO}`, `JOBS_RETENTION_MS`, `JOBS_MAX_ATTEMPTS`, `JOBS_RETRY_AFTER_SECONDS`, `JOBS_SSE_HEARTBEAT_MS`: single-process SQLite-backed persistent job queue (behind async-capable `ExtractionJobQueue` / `JobQueueStore` interfaces for swapping to external brokers like BullMQ/Redis or pg-boss) with independent per-lane concurrency and backpressure.

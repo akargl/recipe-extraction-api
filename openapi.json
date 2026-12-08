@@ -487,13 +487,30 @@
             ],
             "additionalProperties": false
           },
+          "video": {
+            "type": "object",
+            "properties": {
+              "provider": {
+                "examples": [
+                  "ytdlp",
+                  "importly"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "provider"
+            ],
+            "additionalProperties": false
+          },
           "transcription": {
             "type": "object",
             "properties": {
               "provider": {
                 "examples": [
                   "whisper-cli",
-                  "openai"
+                  "openai-whisper",
+                  "importly"
                 ],
                 "type": "string"
               }
@@ -1249,7 +1266,7 @@
           "System"
         ],
         "summary": "Health check and queue statistics",
-        "description": "Returns service status, active LLM and transcription providers, cache backend, authentication status, and live per-lane job queue counts.",
+        "description": "Returns service status, active LLM, video, and transcription providers, cache backend, authentication status, and live per-lane job queue counts.",
         "security": [],
         "responses": {
           "200": {
@@ -1264,6 +1281,9 @@
                   "llm": {
                     "provider": "ollama",
                     "model": "qwen3.5:latest"
+                  },
+                  "video": {
+                    "provider": "ytdlp"
                   },
                   "transcription": {
                     "provider": "whisper-cli"

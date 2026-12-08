@@ -11,6 +11,7 @@ import { SqliteJobQueueStore } from "../src/jobs/sqlite-job-store.js";
 import type { JobSnapshot } from "../src/jobs/types.js";
 import { LlmRecipeExtractor } from "../src/llm/recipe-extractor.js";
 import type { Transcriber } from "../src/transcription/types.js";
+import { YtDlpVideoSourceProvider } from "../src/video/ytdlp-provider.js";
 
 function createMockLlm(handler: (userPrompt: string) => unknown): MockLanguageModelV4 {
   return new MockLanguageModelV4({
@@ -244,7 +245,10 @@ describe("VideoRecipeExtractor", () => {
       },
     }));
 
-    const extractor = new VideoRecipeExtractor(downloader, transcriber, new LlmRecipeExtractor(llm));
+    const extractor = new VideoRecipeExtractor(
+      new YtDlpVideoSourceProvider(downloader, transcriber),
+      new LlmRecipeExtractor(llm),
+    );
     const result = await extractor.extract(new URL("https://www.instagram.com/p/abc/"));
 
     expect(result.method).toBe("video-description-llm");
@@ -290,7 +294,10 @@ describe("VideoRecipeExtractor", () => {
       };
     });
 
-    const extractor = new VideoRecipeExtractor(downloader, transcriber, new LlmRecipeExtractor(llm));
+    const extractor = new VideoRecipeExtractor(
+      new YtDlpVideoSourceProvider(downloader, transcriber),
+      new LlmRecipeExtractor(llm),
+    );
     const result = await extractor.extract(new URL("https://www.instagram.com/p/Df_ztIyOL-Y/"));
 
     expect(result.method).toBe("video-audio-llm");
@@ -351,7 +358,10 @@ describe("VideoRecipeExtractor", () => {
       };
     });
 
-    const extractor = new VideoRecipeExtractor(downloader, transcriber, new LlmRecipeExtractor(llm));
+    const extractor = new VideoRecipeExtractor(
+      new YtDlpVideoSourceProvider(downloader, transcriber),
+      new LlmRecipeExtractor(llm),
+    );
     const result = await extractor.extract(new URL("https://www.youtube.com/watch?v=bG8KpOvN5V8"));
 
     expect(result.method).toBe("video-subtitles-llm");
@@ -388,7 +398,10 @@ describe("VideoRecipeExtractor", () => {
       },
     }));
 
-    const extractor = new VideoRecipeExtractor(downloader, transcriber, new LlmRecipeExtractor(llm));
+    const extractor = new VideoRecipeExtractor(
+      new YtDlpVideoSourceProvider(downloader, transcriber),
+      new LlmRecipeExtractor(llm),
+    );
     const result = await extractor.extract(
       new URL(
         "https://www.instagram.com/chef/reel/Dez7g_wTlum/?utm_source=ig_web_copy_link&cnvx=abc&avpt=xyz",
@@ -427,7 +440,10 @@ describe("VideoRecipeExtractor", () => {
       },
     }));
 
-    const extractor = new VideoRecipeExtractor(downloader, transcriber, new LlmRecipeExtractor(llm));
+    const extractor = new VideoRecipeExtractor(
+      new YtDlpVideoSourceProvider(downloader, transcriber),
+      new LlmRecipeExtractor(llm),
+    );
     const result = await extractor.extract(new URL("https://youtu.be/bG8KpOvN5V8?si=share"));
 
     expect(result.sourceUrl).toBe("https://www.youtube.com/watch?v=bG8KpOvN5V8");
@@ -489,8 +505,10 @@ describe("Hono HTTP API", () => {
     const service = new RecipeExtractionService(
       new WebpageRecipeExtractor(llm, { timeoutMs: 1000, maxBytes: 1024 }),
       new VideoRecipeExtractor(
-        { fetchMetadata: vi.fn(), downloadSubtitles: vi.fn(), downloadAudio: vi.fn() },
-        { name: "mock", transcribe: vi.fn() },
+        new YtDlpVideoSourceProvider(
+          { fetchMetadata: vi.fn(), downloadSubtitles: vi.fn(), downloadAudio: vi.fn() },
+          { name: "mock", transcribe: vi.fn() },
+        ),
         llm,
       ),
       llm,
@@ -531,8 +549,10 @@ describe("Hono HTTP API", () => {
     const service = new RecipeExtractionService(
       new WebpageRecipeExtractor(llm, { timeoutMs: 1000, maxBytes: 1024 }),
       new VideoRecipeExtractor(
-        { fetchMetadata: vi.fn(), downloadSubtitles: vi.fn(), downloadAudio: vi.fn() },
-        { name: "mock", transcribe: vi.fn() },
+        new YtDlpVideoSourceProvider(
+          { fetchMetadata: vi.fn(), downloadSubtitles: vi.fn(), downloadAudio: vi.fn() },
+          { name: "mock", transcribe: vi.fn() },
+        ),
         llm,
       ),
       llm,
@@ -606,8 +626,10 @@ describe("Hono HTTP API", () => {
     const service = new RecipeExtractionService(
       new WebpageRecipeExtractor(llm, { timeoutMs: 1000, maxBytes: 1024 }),
       new VideoRecipeExtractor(
-        { fetchMetadata: vi.fn(), downloadSubtitles: vi.fn(), downloadAudio: vi.fn() },
-        { name: "mock", transcribe: vi.fn() },
+        new YtDlpVideoSourceProvider(
+          { fetchMetadata: vi.fn(), downloadSubtitles: vi.fn(), downloadAudio: vi.fn() },
+          { name: "mock", transcribe: vi.fn() },
+        ),
         llm,
       ),
       llm,
@@ -634,8 +656,10 @@ describe("Hono HTTP API", () => {
     const service = new RecipeExtractionService(
       new WebpageRecipeExtractor(llm, { timeoutMs: 1000, maxBytes: 1024 }),
       new VideoRecipeExtractor(
-        { fetchMetadata: vi.fn(), downloadSubtitles: vi.fn(), downloadAudio: vi.fn() },
-        { name: "mock", transcribe: vi.fn() },
+        new YtDlpVideoSourceProvider(
+          { fetchMetadata: vi.fn(), downloadSubtitles: vi.fn(), downloadAudio: vi.fn() },
+          { name: "mock", transcribe: vi.fn() },
+        ),
         llm,
       ),
       llm,
