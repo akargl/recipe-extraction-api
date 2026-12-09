@@ -6,6 +6,7 @@ data/
 *.sqlite-shm
 .wrangler/
 .dev.vars
+wrangler.toml
 
 ### VisualStudioCode template
 .vscode/*
@@ -266,4 +267,3 @@ Icon
 Network Trash Folder
 Temporary Items
 .apdisk
-
