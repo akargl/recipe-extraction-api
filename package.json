@@ -7,7 +7,7 @@
     "dev": "pnpm --filter @recipe-extraction/core build && apps/node/node_modules/.bin/tsx watch apps/node/src/index.ts",
     "start": "node apps/node/dist/index.js",
     "cf:dev": "pnpm --filter @recipe-extraction/core build && pnpm --filter @recipe-extraction/cloudflare dev",
-    "cf:deploy": "pnpm --filter @recipe-extraction/core build && pnpm --filter @recipe-extraction/cloudflare deploy",
+    "cf:deploy": "pnpm --filter @recipe-extraction/core build && pnpm --filter @recipe-extraction/cloudflare run deploy",
     "build": "pnpm -r build",
     "typecheck": "pnpm --filter @recipe-extraction/core build && pnpm -r typecheck",
     "test": "pnpm --filter @recipe-extraction/core build && pnpm -r test",
