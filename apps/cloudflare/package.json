@@ -1,0 +1,27 @@
+{
+  "name": "@recipe-extraction/cloudflare",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "build": "tsc --noEmit",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "db:migrate:local": "wrangler d1 migrations apply RECIPE_DB --local",
+    "db:migrate:remote": "wrangler d1 migrations apply RECIPE_DB --remote"
+  },
+  "dependencies": {
+    "@recipe-extraction/core": "workspace:*",
+    "hono": "^4.7.6",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250401.0",
+    "typescript": "^5.8.2",
+    "vitest": "^3.1.1",
+    "wrangler": "^4.8.0"
+  }
+}

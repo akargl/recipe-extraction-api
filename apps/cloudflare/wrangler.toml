@@ -1,0 +1,45 @@
+name = "recipe-extraction-api"
+main = "src/index.ts"
+compatibility_date = "2025-04-01"
+
+[vars]
+LLM_PROVIDER = "openai"
+OPENAI_BASE_URL = "https://api.openai.com/v1"
+OPENAI_MODEL = "gpt-4o-mini"
+OPENAI_TIMEOUT_MS = "60000"
+ANTHROPIC_BASE_URL = "https://api.anthropic.com"
+ANTHROPIC_MODEL = "claude-sonnet-4-20250514"
+ANTHROPIC_TIMEOUT_MS = "60000"
+
+IMPORTLY_BASE_URL = "https://api.importly.io"
+IMPORTLY_TIMEOUT_MS = "180000"
+IMPORTLY_POLL_INTERVAL_MS = "4000"
+IMPORTLY_WAIT_SECONDS = "30"
+IMPORTLY_TRANSCRIBE_MODE = "auto"
+
+FETCH_TIMEOUT_MS = "20000"
+FETCH_MAX_BYTES = "1572864"
+
+CACHE_ENABLED = "true"
+CACHE_TTL_MS = "0"
+
+JOBS_MAX_QUEUE_SIZE = "100"
+JOBS_RETENTION_MS = "86400000"
+JOBS_RETRY_AFTER_SECONDS = "5"
+JOBS_SSE_HEARTBEAT_MS = "15000"
+JOBS_SSE_POLL_INTERVAL_MS = "1500"
+JOBS_SSE_MAX_POLLS = "35"
+
+[[d1_databases]]
+binding = "RECIPE_DB"
+database_name = "recipe-extraction-db"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+[[workflows]]
+name = "recipe-extraction-workflow"
+binding = "EXTRACTION_WORKFLOW"
+class_name = "ExtractionWorkflow"
+
+[triggers]
+crons = ["0 3 * * *"]

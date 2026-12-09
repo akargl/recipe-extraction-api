@@ -4,29 +4,19 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "tsx watch src/index.ts",
-    "build": "tsc",
-    "start": "node dist/index.js",
-    "typecheck": "tsc --noEmit",
-    "test": "vitest run",
-    "test:watch": "vitest",
-    "openapi:generate": "tsx scripts/generate-openapi.ts",
-    "whisper:download": "tsx scripts/download-whisper-model.ts"
-  },
-  "dependencies": {
-    "@ai-sdk/anthropic": "^4.0.114",
-    "@ai-sdk/openai-compatible": "^3.0.99",
-    "@hono/node-server": "^1.14.1",
-    "ai": "^7.1.0",
-    "ai-sdk-ollama": "^4.6.5",
-    "cheerio": "^1.0.0",
-    "hono": "^4.7.6",
-    "hono-openapi": "^1.6.0",
-    "zod": "^3.25.76"
+    "dev": "pnpm --filter @recipe-extraction/core build && apps/node/node_modules/.bin/tsx watch apps/node/src/index.ts",
+    "start": "node apps/node/dist/index.js",
+    "cf:dev": "pnpm --filter @recipe-extraction/core build && pnpm --filter @recipe-extraction/cloudflare dev",
+    "cf:deploy": "pnpm --filter @recipe-extraction/core build && pnpm --filter @recipe-extraction/cloudflare deploy",
+    "build": "pnpm -r build",
+    "typecheck": "pnpm --filter @recipe-extraction/core build && pnpm -r typecheck",
+    "test": "pnpm --filter @recipe-extraction/core build && pnpm -r test",
+    "test:node": "pnpm --filter @recipe-extraction/core build && pnpm --filter @recipe-extraction/node test",
+    "test:cf": "pnpm --filter @recipe-extraction/core build && pnpm --filter @recipe-extraction/cloudflare test",
+    "openapi:generate": "pnpm --filter @recipe-extraction/core build && apps/node/node_modules/.bin/tsx apps/node/scripts/generate-openapi.ts",
+    "whisper:download": "apps/node/node_modules/.bin/tsx apps/node/scripts/download-whisper-model.ts"
   },
   "devDependencies": {
-    "@types/node": "^22.14.0",
-    "tsx": "^4.19.3",
     "typescript": "^5.8.2",
     "vitest": "^3.1.1"
   }

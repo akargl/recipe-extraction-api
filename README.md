@@ -16,7 +16,15 @@ TypeScript REST API built with [Hono](https://hono.dev/) that extracts recipes f
   2. If the description has no recipe or is incomplete (e.g. missing steps or ingredients), acquires platform-provided subtitles/captions (combining description + transcript).
   3. If no usable subtitles exist (or subtitles yield no recipe), transcribes audio via the configured provider (`yt-dlp` + local `whisper-cli` / OpenAI-compatible Whisper API, or Importly speech-to-text) and extracts from description + transcript.
 
-## Setup
+## Monorepo Structure
+
+This repository is a `pnpm` workspace maintaining both deployment targets from a single shared core:
+
+- [`packages/core`](./packages/core) (`@recipe-extraction/core`): Web-standard domain logic (Zod schemas, LLM prompt/extractor, Importly API client, URL normalization, Web Crypto API key auth, and Hono HTTP routes) with zero `node:*` imports. Exports `@recipe-extraction/core/edge` without `hono-openapi` so Cloudflare bundles stay lean.
+- [`apps/node`](./apps/node) (`@recipe-extraction/node`): Local / VPS Node.js server (`@hono/node-server`, Cheerio HTML parser, local `node:sqlite` cache/job queue, `yt-dlp`, `whisper-cli`, OpenAI Whisper, Ollama).
+- [`apps/cloudflare`](./apps/cloudflare) (`@recipe-extraction/cloudflare`): Cloudflare Workers Free Tier deployment using **Cloudflare Workflows** (no Queues), **Cloudflare D1** (SQLite cache & job store), native streaming **`HTMLRewriter`** (Rust `lol-html`), Importly.io webhooks (with durable `step.sleep()` fallback), static `openapi.json`, and nightly Cron pruning.
+
+## Setup (Local / VPS Node Runtime)
 
 Prerequisites:
 - Node.js 22+ & `pnpm`
@@ -33,10 +41,32 @@ pnpm whisper:download
 ## Running
 
 ```bash
+# Local / VPS Node server
 pnpm dev
 # or build & start
 pnpm build && pnpm start
+
+# Cloudflare Workers local dev (requires apps/cloudflare/.dev.vars)
+cp apps/cloudflare/.dev.vars.example apps/cloudflare/.dev.vars
+pnpm --filter @recipe-extraction/cloudflare db:migrate:local
+pnpm cf:dev
+
+# Deploy to Cloudflare Workers Free Tier
+# 1. Create the D1 database once and paste the returned `database_id` into apps/cloudflare/wrangler.toml
+pnpm --filter @recipe-extraction/cloudflare exec wrangler d1 create recipe-extraction-db
+# 2. Configure required secrets (OPENAI_API_KEY / ANTHROPIC_API_KEY, IMPORTLY_API_KEY, API_KEYS, optional IMPORTLY_WEBHOOK_SECRET)
+pnpm --filter @recipe-extraction/cloudflare exec wrangler secret put OPENAI_API_KEY
+pnpm --filter @recipe-extraction/cloudflare exec wrangler secret put IMPORTLY_API_KEY
+# 3. Apply D1 schema migrations and deploy
+pnpm --filter @recipe-extraction/cloudflare db:migrate:remote
+pnpm cf:deploy
 ```
+
+### Cloudflare Free Tier Notes
+
+- **10 ms CPU limit per invocation:** `apps/cloudflare` strips `cheerio` and uses chained native Rust `HTMLRewriter` streams (zero JS DOM tree) plus Cloudflare Workflows step isolation so HTML parsing, Importly calls, and LLM schema validation each receive a fresh 10 ms CPU budget.
+- **50 external subrequests limit:** Configure `PUBLIC_BASE_URL` and `IMPORTLY_WEBHOOK_SECRET` to enable signed Importly webhook callbacks (`POST /internal/webhooks/importly`) resuming `step.waitForEvent()` with zero polling subrequests; if omitted, Workflows fall back to durable `step.sleep()` polling (1 subrequest per Workflow step).
+- **D1 write quota & SSE:** `D1RecipeCache` skips per-read `hit_count` updates to conserve D1's 100k writes/day free quota, and `GET /jobs/:id/events` polls D1 up to `JOBS_SSE_MAX_POLLS` (default `35`) before closing cleanly so browser `EventSource` clients auto-reconnect with `Last-Event-ID`.
 
 ## Authentication & Job Ownership
 

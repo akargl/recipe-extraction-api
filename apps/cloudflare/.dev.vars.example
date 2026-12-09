@@ -1,0 +1,19 @@
+# Copy to .dev.vars for local `pnpm cf:dev` development (never commit .dev.vars)
+# For production, upload each secret via `wrangler secret put <NAME>`.
+
+# API key authentication (<keyId>:<secret>, comma-separated; secret >= 16 chars)
+# API_KEYS=web-app:replace-with-a-long-random-secret-key
+AUTH_ENABLED=false
+
+# Cloud LLM API key (matching LLM_PROVIDER=openai or anthropic)
+OPENAI_API_KEY=sk-replace-me
+# ANTHROPIC_API_KEY=sk-ant-replace-me
+
+# Importly.io API key (required for YouTube & Instagram extraction)
+IMPORTLY_API_KEY=imp_replace_me
+# IMPORTLY_MAX_COST_DOLLARS=0.25
+
+# Optional: enables Importly webhook callbacks into Cloudflare Workflows (zero polling subrequests).
+# If omitted, Workflows automatically fall back to durable step.sleep() polling.
+# PUBLIC_BASE_URL=https://recipe-api.your-subdomain.workers.dev
+# IMPORTLY_WEBHOOK_SECRET=replace-with-32-byte-random-hex-secret

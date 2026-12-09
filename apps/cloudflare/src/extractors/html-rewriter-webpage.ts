@@ -1,0 +1,626 @@
+import {
+  AppError,
+  assertValidHtmlResponse,
+  extractRecipeFromJsonLdBlocks,
+  fetchHtmlResponse,
+  MAX_INPUT_CHARS,
+  readBodyWithLimit,
+  selectCanonicalWebUrl,
+  type ExtractionResult,
+  type FetchHtmlOptions,
+  type RecipeSourceMetadata,
+  type SchemaHowToStep,
+  type SchemaOrgRecipe,
+} from "@recipe-extraction/core/edge";
+
+export type ParsedWebpageResult =
+  | {
+      kind: "structured";
+      result: ExtractionResult;
+    }
+  | {
+      kind: "needs_llm";
+      sourceUrl: string;
+      text: string;
+      metadata: RecipeSourceMetadata;
+    };
+
+export interface HtmlRewriterExtractorOptions {
+  fetchOptions: FetchHtmlOptions;
+  /** Optional factory override for unit testing outside workerd. */
+  createRewriter?: () => HTMLRewriter;
+}
+
+const NOISE_REMOVE_SELECTOR = [
+  "style",
+  "noscript",
+  "template",
+  "svg",
+  "canvas",
+  "iframe",
+  "nav",
+  "footer",
+  "aside",
+  "form",
+  "button",
+  '[role="navigation"]',
+  '[role="banner"]',
+  '[role="contentinfo"]',
+  '[aria-hidden="true"]',
+].join(", ");
+
+const BLOCK_TEXT_SELECTOR =
+  "p, div, section, article, main, h1, h2, h3, h4, h5, h6, li, ul, ol, tr, blockquote, pre, hr, br, dt, dd";
+
+const VOID_HTML_TAGS = new Set([
+  "area",
+  "base",
+  "br",
+  "col",
+  "embed",
+  "hr",
+  "img",
+  "input",
+  "link",
+  "meta",
+  "param",
+  "source",
+  "track",
+  "wbr",
+]);
+
+const TEXT_BUFFER_HARD_CAP = MAX_INPUT_CHARS + 2048;
+
+interface ActiveItemProp {
+  names: string[];
+  tag: string;
+  attrValue: string | undefined;
+  nestedDepth: number;
+  text: string;
+}
+
+function normalizeWhitespace(value: string): string {
+  return value.replace(/\s+/g, " ").trim();
+}
+
+function cleanStructuredLines(raw: string): string {
+  const lines = raw
+    .split("\n")
+    .map((line) => line.replace(/[ \t\r]+/g, " ").trim())
+    .filter((line) => line.length > 0);
+  return lines.join("\n").slice(0, MAX_INPUT_CHARS).trim();
+}
+
+function createByteLimitedResponse(response: Response, maxBytes: number): Response {
+  if (!response.body) {
+    return response;
+  }
+
+  let total = 0;
+  const limiter = new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      total += chunk.byteLength;
+      if (total > maxBytes) {
+        controller.error(
+          new AppError(
+            "FETCH_FAILED",
+            `Response body exceeded maximum allowed size of ${maxBytes} bytes.`,
+            502,
+          ),
+        );
+        return;
+      }
+      controller.enqueue(chunk);
+    },
+  });
+
+  const limitedStream = response.body.pipeThrough(limiter);
+  return new Response(limitedStream, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
+  });
+}
+
+async function readPreviewBytes(response: Response, maxBytes: number): Promise<string> {
+  if (!response.body) return "";
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (total < maxBytes) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const remaining = maxBytes - total;
+      const slice = value.byteLength > remaining ? value.subarray(0, remaining) : value;
+      chunks.push(slice);
+      total += slice.byteLength;
+      if (total >= maxBytes) {
+        await reader.cancel();
+        break;
+      }
+    }
+  } catch {
+    // Ignore preview read errors.
+  } finally {
+    reader.releaseLock();
+  }
+
+  const combined = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder("utf-8", { fatal: false, ignoreBOM: false }).decode(combined);
+}
+
+function buildMicrodataRecipe(
+  props: Map<string, string[]>,
+  fallbackTitle: string | undefined,
+  sourceUrl: string,
+): SchemaOrgRecipe | undefined {
+  const firstProp = (prop: string): string | undefined => props.get(prop)?.[0];
+  const allProps = (prop: string): string[] => props.get(prop) ?? [];
+
+  const ingredients = [...allProps("recipeIngredient"), ...allProps("ingredients")];
+  const instructionTexts = allProps("recipeInstructions");
+  const instructions: SchemaHowToStep[] = instructionTexts.map((text) => ({
+    "@type": "HowToStep",
+    text,
+  }));
+
+  if (ingredients.length === 0 && instructions.length === 0) {
+    return undefined;
+  }
+
+  const name = firstProp("name") ?? fallbackTitle;
+  if (!name) return undefined;
+
+  const recipe: SchemaOrgRecipe = {
+    "@context": "https://schema.org",
+    "@type": "Recipe",
+    name,
+    url: sourceUrl,
+  };
+
+  const description = firstProp("description");
+  if (description) recipe.description = description;
+  const image = firstProp("image");
+  if (image) recipe.image = image;
+  const author = firstProp("author");
+  if (author) recipe.author = { "@type": "Person", name: author };
+
+  const prepTime = firstProp("prepTime");
+  if (prepTime) recipe.prepTime = prepTime;
+  const cookTime = firstProp("cookTime");
+  if (cookTime) recipe.cookTime = cookTime;
+  const totalTime = firstProp("totalTime");
+  if (totalTime) recipe.totalTime = totalTime;
+  const recipeYield = firstProp("recipeYield");
+  if (recipeYield) recipe.recipeYield = recipeYield;
+  const recipeCategory = firstProp("recipeCategory");
+  if (recipeCategory) recipe.recipeCategory = recipeCategory;
+  const recipeCuisine = firstProp("recipeCuisine");
+  if (recipeCuisine) recipe.recipeCuisine = recipeCuisine;
+  const keywords = firstProp("keywords");
+  if (keywords) recipe.keywords = keywords;
+
+  if (ingredients.length > 0) recipe.recipeIngredient = ingredients;
+  if (instructions.length > 0) recipe.recipeInstructions = instructions;
+
+  return recipe;
+}
+
+/**
+ * Streaming HTML parser powered by Cloudflare Workers' native Rust `HTMLRewriter`.
+ * Chains two streaming rewriters (zero full-document string buffering):
+ * 1. Stage 1 extracts canonical links, metadata, JSON-LD, and Microdata while deleting scripts/noise in Rust.
+ * 2. Stage 2 reads clean text from the noise-stripped stream (avoiding lol-html ancestor text leakage & FFI churn).
+ */
+export async function parseHtmlResponseWithRewriter(
+  response: Response,
+  finalUrl: string,
+  options: { maxBytes: number; createRewriter?: () => HTMLRewriter },
+): Promise<ParsedWebpageResult> {
+  const limitedResponse = createByteLimitedResponse(response, options.maxBytes);
+  const makeRewriter = options.createRewriter ?? (() => new HTMLRewriter());
+
+  let baseHref: string | undefined;
+  const canonicalCandidates: string[] = [];
+
+  let ogTitle: string | undefined;
+  let ogImage: string | undefined;
+  let twitterImage: string | undefined;
+  let metaAuthor: string | undefined;
+  let articleAuthor: string | undefined;
+  let titleText = "";
+  let inTitle = false;
+  let firstH1Text = "";
+  let sawH1 = false;
+  let inFirstH1 = false;
+
+  const jsonLdBlocks: string[] = [];
+  let inJsonLdScript = false;
+  let currentJsonLd = "";
+
+  let foundRecipeMicrodata = false;
+  let inRecipeMicrodata = false;
+  let nestedMicrodataScopeDepth = 0;
+  const activeProps: ActiveItemProp[] = [];
+  const microdataProps = new Map<string, string[]>();
+
+  let mainDepth = 0;
+  let stage2ScriptDepth = 0;
+  let mainText = "";
+  let bodyText = "";
+
+  const appendBodyMarker = (marker: string) => {
+    if (mainDepth > 0 && mainText.length < TEXT_BUFFER_HARD_CAP) {
+      mainText += marker;
+    }
+    if (bodyText.length < TEXT_BUFFER_HARD_CAP) {
+      bodyText += marker;
+    }
+  };
+
+  const recordMicrodataProp = (propName: string, value: string, nestedDepth: number) => {
+    const cleaned = normalizeWhitespace(value);
+    if (!cleaned) return;
+    // Prevent nested itemscope (e.g. Person author's `name`) from overwriting top-level Recipe `name`.
+    if (propName === "name" && nestedDepth > 0) {
+      return;
+    }
+    let list = microdataProps.get(propName);
+    if (!list) {
+      list = [];
+      microdataProps.set(propName, list);
+    }
+    list.push(cleaned);
+  };
+
+  // Stage 1: Extract structured data & strip all noise/scripts natively in Rust.
+  const stage1 = makeRewriter()
+    .on("head base[href]", {
+      element(el) {
+        if (baseHref === undefined) {
+          const href = el.getAttribute("href")?.trim();
+          if (href) baseHref = href;
+        }
+      },
+    })
+    .on("head link[rel][href]", {
+      element(el) {
+        const rel = el.getAttribute("rel") ?? "";
+        const tokens = rel
+          .trim()
+          .toLowerCase()
+          .split(/\s+/)
+          .filter(Boolean);
+        if (!tokens.includes("canonical")) return;
+        const href = el.getAttribute("href")?.trim();
+        if (href) canonicalCandidates.push(href);
+      },
+    })
+    .on("meta", {
+      element(el) {
+        const property = el.getAttribute("property")?.trim().toLowerCase();
+        const name = el.getAttribute("name")?.trim().toLowerCase();
+        const content = el.getAttribute("content")?.trim().slice(0, 2048);
+        if (!content) return;
+        if (property === "og:title" && ogTitle === undefined) ogTitle = content;
+        else if (property === "og:image" && ogImage === undefined) ogImage = content;
+        else if (name === "twitter:image" && twitterImage === undefined) twitterImage = content;
+        else if (name === "author" && metaAuthor === undefined) metaAuthor = content;
+        else if (property === "article:author" && articleAuthor === undefined) articleAuthor = content;
+      },
+    })
+    .on("head title", {
+      element(el) {
+        inTitle = true;
+        el.onEndTag(() => {
+          inTitle = false;
+        });
+      },
+      text(chunk) {
+        if (inTitle && titleText.length < 512) {
+          titleText += chunk.text;
+        }
+      },
+    })
+    .on("h1", {
+      element(el) {
+        if (!sawH1) {
+          sawH1 = true;
+          inFirstH1 = true;
+          el.onEndTag(() => {
+            inFirstH1 = false;
+          });
+        }
+      },
+      text(chunk) {
+        if (inFirstH1 && firstH1Text.length < 512) {
+          firstH1Text += chunk.text;
+        }
+      },
+    })
+    .on("script", {
+      element(el) {
+        const type = (el.getAttribute("type") ?? "").toLowerCase();
+        if (type.includes("ld+json")) {
+          inJsonLdScript = true;
+          currentJsonLd = "";
+          el.onEndTag(() => {
+            jsonLdBlocks.push(currentJsonLd);
+            currentJsonLd = "";
+            inJsonLdScript = false;
+          });
+        } else {
+          // Remove all non-JSON-LD <script> tags natively in Rust so Stage 2 never sees them.
+          el.remove();
+        }
+      },
+      text(chunk) {
+        if (inJsonLdScript && currentJsonLd.length < 262_144) {
+          currentJsonLd += chunk.text;
+        }
+      },
+    })
+    .on('[itemscope][itemtype*="schema.org/Recipe"]', {
+      element(el) {
+        const tag = el.tagName.toLowerCase();
+        if (!foundRecipeMicrodata && !VOID_HTML_TAGS.has(tag)) {
+          foundRecipeMicrodata = true;
+          inRecipeMicrodata = true;
+          el.onEndTag(() => {
+            inRecipeMicrodata = false;
+          });
+        }
+      },
+      text(chunk) {
+        if (!inRecipeMicrodata || activeProps.length === 0) return;
+        for (const prop of activeProps) {
+          if (prop.text.length < 4096) {
+            prop.text += chunk.text;
+          }
+        }
+      },
+    })
+    .on("[itemscope]", {
+      element(el) {
+        if (!inRecipeMicrodata) return;
+        const tag = el.tagName.toLowerCase();
+        if (VOID_HTML_TAGS.has(tag)) return;
+        const itemType = (el.getAttribute("itemtype") ?? "").toLowerCase();
+        if (itemType.includes("schema.org/recipe")) return;
+        nestedMicrodataScopeDepth += 1;
+        el.onEndTag(() => {
+          nestedMicrodataScopeDepth = Math.max(0, nestedMicrodataScopeDepth - 1);
+        });
+      },
+    })
+    .on("[itemprop]", {
+      element(el) {
+        if (!inRecipeMicrodata) return;
+        const rawProp = el.getAttribute("itemprop") ?? "";
+        const names = rawProp
+          .trim()
+          .split(/\s+/)
+          .filter(Boolean);
+        if (names.length === 0) return;
+
+        const tag = el.tagName.toLowerCase();
+        let attrValue: string | undefined;
+        if (tag === "meta") attrValue = el.getAttribute("content") ?? "";
+        else if (tag === "time") attrValue = el.getAttribute("datetime") ?? undefined;
+        else if (tag === "img") attrValue = el.getAttribute("src") ?? "";
+        else if (tag === "a" || tag === "link") attrValue = el.getAttribute("href") ?? undefined;
+        else if (tag === "data") attrValue = el.getAttribute("value") ?? undefined;
+
+        const entry: ActiveItemProp = {
+          names,
+          tag,
+          attrValue,
+          nestedDepth: nestedMicrodataScopeDepth,
+          text: "",
+        };
+
+        if (VOID_HTML_TAGS.has(tag)) {
+          for (const propName of names) {
+            recordMicrodataProp(propName, attrValue ?? "", entry.nestedDepth);
+          }
+          return;
+        }
+
+        activeProps.push(entry);
+        el.onEndTag(() => {
+          const idx = activeProps.lastIndexOf(entry);
+          if (idx !== -1) activeProps.splice(idx, 1);
+          const resolved =
+            entry.attrValue !== undefined && entry.attrValue.trim().length > 0
+              ? entry.attrValue
+              : entry.text;
+          for (const propName of entry.names) {
+            recordMicrodataProp(propName, resolved, entry.nestedDepth);
+          }
+        });
+      },
+    })
+    .on(NOISE_REMOVE_SELECTOR, {
+      element(el) {
+        el.remove();
+      },
+    });
+
+  // Stage 2: Extract readable body text from the already-cleaned stream (noise & non-JSON-LD scripts already gone).
+  const stage2 = makeRewriter()
+    .on("script", {
+      element(el) {
+        stage2ScriptDepth += 1;
+        el.onEndTag(() => {
+          stage2ScriptDepth = Math.max(0, stage2ScriptDepth - 1);
+        });
+      },
+    })
+    .on("main, article", {
+      element(el) {
+        const tag = el.tagName.toLowerCase();
+        if (VOID_HTML_TAGS.has(tag)) return;
+        mainDepth += 1;
+        el.onEndTag(() => {
+          mainDepth = Math.max(0, mainDepth - 1);
+        });
+      },
+    })
+    .on(BLOCK_TEXT_SELECTOR, {
+      element(el) {
+        if (stage2ScriptDepth > 0) return;
+        const tag = el.tagName.toLowerCase();
+        appendBodyMarker(tag === "li" ? "\n- " : "\n");
+        if (!VOID_HTML_TAGS.has(tag)) {
+          el.onEndTag(() => {
+            appendBodyMarker("\n");
+          });
+        }
+      },
+    })
+    .on("body", {
+      text(chunk) {
+        if (stage2ScriptDepth > 0) return;
+        if (mainDepth > 0 && mainText.length < TEXT_BUFFER_HARD_CAP) {
+          mainText += chunk.text;
+        }
+        if (bodyText.length < TEXT_BUFFER_HARD_CAP) {
+          bodyText += chunk.text;
+        }
+      },
+    });
+
+  // Stream Stage 1 -> Stage 2 and drain output without holding full HTML in memory.
+  const cleanedStream = stage1.transform(limitedResponse);
+  const transformed = stage2.transform(cleanedStream);
+  if (transformed.body) {
+    const reader = transformed.body.getReader();
+    try {
+      while (true) {
+        const { done } = await reader.read();
+        if (done) break;
+      }
+    } finally {
+      reader.releaseLock();
+    }
+  } else {
+    await transformed.arrayBuffer();
+  }
+
+  const sourceUrl = selectCanonicalWebUrl(finalUrl, baseHref, canonicalCandidates);
+
+  // 1. JSON-LD takes highest precedence (zero LLM call!).
+  const jsonLdRecipe = extractRecipeFromJsonLdBlocks(jsonLdBlocks, sourceUrl);
+  if (jsonLdRecipe) {
+    return {
+      kind: "structured",
+      result: {
+        recipe: jsonLdRecipe,
+        method: "json-ld",
+        sourceUrl,
+      },
+    };
+  }
+
+  const cleanH1 = normalizeWhitespace(firstH1Text) || undefined;
+  const cleanTitle = normalizeWhitespace(titleText) || undefined;
+
+  // 2. HTML Microdata fallback (zero LLM call!).
+  if (foundRecipeMicrodata) {
+    const microdataRecipe = buildMicrodataRecipe(
+      microdataProps,
+      cleanH1 ?? cleanTitle,
+      sourceUrl,
+    );
+    if (microdataRecipe) {
+      return {
+        kind: "structured",
+        result: {
+          recipe: microdataRecipe,
+          method: "microdata",
+          sourceUrl,
+        },
+      };
+    }
+  }
+
+  // 3. Readable text fallback for LLM extraction in the next Workflow step.
+  const cleanedMain = cleanStructuredLines(mainText);
+  const text = cleanedMain.length >= 200 ? cleanedMain : cleanStructuredLines(bodyText);
+
+  if (text.length < 30) {
+    throw new AppError(
+      "NO_RECIPE_FOUND",
+      "No readable text or recipe schema was found on the target webpage.",
+      422,
+    );
+  }
+
+  const title = ogTitle || cleanH1 || cleanTitle;
+  const image = ogImage || twitterImage;
+  const author = metaAuthor || articleAuthor;
+
+  const metadata: RecipeSourceMetadata = { url: sourceUrl };
+  if (title !== undefined) metadata.title = title;
+  if (image !== undefined) metadata.image = image;
+  if (author !== undefined) metadata.author = author;
+
+  return {
+    kind: "needs_llm",
+    sourceUrl,
+    text,
+    metadata,
+  };
+}
+
+/**
+ * Fetches a webpage and extracts structured Schema.org recipe data or cleaned readable text
+ * using Cloudflare Workers' streaming `HTMLRewriter`.
+ */
+export async function fetchAndParseWebpageEdge(
+  url: URL,
+  options: HtmlRewriterExtractorOptions & { signal?: AbortSignal },
+): Promise<ParsedWebpageResult> {
+  const fetchOpts: FetchHtmlOptions = {
+    ...options.fetchOptions,
+    ...(options.signal !== undefined ? { signal: options.signal } : {}),
+  };
+
+  const { response, finalUrl } = await fetchHtmlResponse(url, fetchOpts);
+
+  if (!response.ok) {
+    const preview = await readPreviewBytes(response, 4096);
+    assertValidHtmlResponse(response, finalUrl, preview);
+  }
+
+  const contentType = assertValidHtmlResponse(response, finalUrl, "");
+
+  if (contentType.includes("text/plain")) {
+    const rawText = (await readBodyWithLimit(response, fetchOpts.maxBytes)).trim();
+    const sourceUrl = selectCanonicalWebUrl(finalUrl, undefined, []);
+    if (rawText.length < 30) {
+      throw new AppError(
+        "NO_RECIPE_FOUND",
+        "No readable text or recipe schema was found on the target webpage.",
+        422,
+      );
+    }
+    return {
+      kind: "needs_llm",
+      sourceUrl,
+      text: rawText.slice(0, MAX_INPUT_CHARS),
+      metadata: { url: sourceUrl },
+    };
+  }
+
+  return parseHtmlResponseWithRewriter(response, finalUrl, {
+    maxBytes: fetchOpts.maxBytes,
+    ...(options.createRewriter !== undefined ? { createRewriter: options.createRewriter } : {}),
+  });
+}
