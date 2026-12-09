@@ -265,7 +265,7 @@ export class ImportlyVideoSourceProvider implements VideoSourceProvider {
     this.apiKey = trimmedKey;
     this.baseUrl = config.baseUrl.replace(/\/+$/, "");
     this.safeBaseUrl = sanitizeUrlForError(this.baseUrl);
-    this.fetchImpl = deps?.fetchImpl ?? fetch;
+    this.fetchImpl = deps?.fetchImpl ?? ((input, init) => fetch(input, init));
     this.sleepImpl = deps?.sleepImpl ?? defaultSleep;
   }
 
@@ -834,7 +834,8 @@ export class ImportlyVideoSourceProvider implements VideoSourceProvider {
       signal !== undefined ? AbortSignal.any([timeoutSignal, signal]) : timeoutSignal;
 
     try {
-      const response = await this.fetchImpl(url, {
+      const fetchFn = this.fetchImpl;
+      const response = await fetchFn(url, {
         ...init,
         signal: requestSignal,
       });
@@ -852,9 +853,13 @@ export class ImportlyVideoSourceProvider implements VideoSourceProvider {
           { cause: err },
         );
       }
+      const causeMessage =
+        err instanceof Error && err.message.trim().length > 0
+          ? ` (${err.message.trim().slice(0, 200)})`
+          : "";
       throw new AppError(
         errorCode,
-        `Failed to reach Importly API at "${this.safeBaseUrl}".`,
+        `Failed to reach Importly API at "${this.safeBaseUrl}"${causeMessage}.`,
         502,
         { cause: err },
       );

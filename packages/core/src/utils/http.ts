@@ -104,7 +104,7 @@ export async function fetchHtmlResponse(
   options: FetchHtmlOptions,
 ): Promise<FetchedHtmlResponse> {
   const maxRedirects = options.maxRedirects ?? 5;
-  const fetchFn = options.fetchImpl ?? fetch;
+  const fetchFn = options.fetchImpl ?? ((input, init) => fetch(input, init));
   let currentUrl = initialUrl;
 
   for (let redirects = 0; redirects <= maxRedirects; redirects++) {

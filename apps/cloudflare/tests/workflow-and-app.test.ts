@@ -588,4 +588,82 @@ describe("Cloudflare Worker config, Workflows, Webhooks, and App", () => {
     expect(cancelRes.status).toBe(200);
     expect(terminated).toEqual([toCancel.id]);
   });
+
+  it("invokes fetch without binding Importly provider as `this` and preserves JobError across Workflow RPC retries", async () => {
+    const { db } = setupDb();
+    const config = loadWorkerConfig({
+      OPENAI_API_KEY: "test-key",
+      IMPORTLY_API_KEY: "imp_test_key",
+    });
+    const jobStore = new D1JobStore({ db });
+
+    // Simulate workerd WebIDL fetch strictness: throws TypeError if called with non-global `this`
+    const strictWorkerdFetch = vi.fn(async function (this: unknown) {
+      if (this !== undefined && this !== globalThis) {
+        throw new TypeError("Illegal invocation: function called with incorrect `this` reference");
+      }
+      throw new Error("ECONNREFUSED");
+    });
+
+    const importlyProvider = new ImportlyVideoSourceProvider(
+      {
+        baseUrl: config.importly.baseUrl,
+        apiKey: config.importly.apiKey!,
+        timeoutMs: config.importly.timeoutMs,
+        pollIntervalMs: config.importly.pollIntervalMs,
+        waitSeconds: config.importly.waitSeconds,
+        transcribeMode: config.importly.transcribeMode,
+      },
+      { fetchImpl: strictWorkerdFetch as unknown as typeof fetch },
+    );
+
+    const enq = await jobStore.enqueue({
+      ownerId: "anon",
+      lane: "video",
+      input: {
+        kind: "url",
+        url: "https://www.instagram.com/reel/XYZ/",
+        normalizedUrl: "https://www.instagram.com/reel/XYZ/",
+      },
+      maxQueueSize: 10,
+    });
+    if (enq.kind !== "enqueued") throw new Error("expected enqueued");
+
+    // Simulate Cloudflare Workflows RPC error serialization (stripping custom Error prototypes)
+    const rpcStep: WorkflowStepRunner = {
+      async do(_name, configOrCb, maybeCb) {
+        const cb =
+          typeof configOrCb === "function" ? (configOrCb as () => Promise<unknown>) : maybeCb!;
+        try {
+          return (await cb()) as never;
+        } catch (err) {
+          throw new Error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      },
+      async sleep() {},
+      async waitForEvent() {
+        throw new Error("not used");
+      },
+    };
+
+    const outcome = await runExtractionWorkflow(
+      { jobId: enq.job.id, lane: "video", input: enq.job.input },
+      rpcStep,
+      {
+        config,
+        jobStore,
+        llmExtractor: createMockLlm(() => ({ hasRecipe: false, isComplete: false })),
+        importlyProvider,
+      },
+      enq.job.id,
+    );
+
+    expect(outcome.status).toBe("failed");
+    const failedJob = await jobStore.getById(enq.job.id);
+    // Must NOT fail with Illegal invocation or degrade to 500 INTERNAL_ERROR!
+    expect(failedJob?.error?.code).toBe("VIDEO_EXTRACTION_FAILED");
+    expect(failedJob?.error?.status).toBe(502);
+    expect(failedJob?.error?.message).toContain("ECONNREFUSED");
+    expect(failedJob?.error?.message).not.toContain("Illegal invocation");
+  });
 });

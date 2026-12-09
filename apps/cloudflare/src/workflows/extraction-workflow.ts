@@ -80,6 +80,32 @@ function isRetryableNetworkOrUpstreamError(err: unknown): boolean {
   return true;
 }
 
+const WORKFLOW_JOB_ERROR_PREFIX = "WORKFLOW_JOB_ERROR:";
+
+function decodeWorkflowJobError(err: unknown): JobError {
+  if (err instanceof AppError) {
+    return toJobError(err);
+  }
+  const message = err instanceof Error ? err.message : String(err);
+  const idx = message.indexOf(WORKFLOW_JOB_ERROR_PREFIX);
+  if (idx !== -1) {
+    const jsonPart = message.slice(idx + WORKFLOW_JOB_ERROR_PREFIX.length);
+    try {
+      const parsed = JSON.parse(jsonPart) as Partial<JobError>;
+      if (
+        typeof parsed.code === "string" &&
+        typeof parsed.message === "string" &&
+        typeof parsed.status === "number"
+      ) {
+        return parsed as JobError;
+      }
+    } catch {
+      // Fall back to default error conversion below.
+    }
+  }
+  return toJobError(err);
+}
+
 async function runGuardedStep<T>(
   step: WorkflowStepRunner,
   name: string,
@@ -100,7 +126,9 @@ async function runGuardedStep<T>(
         return { ok: true, data: await fn() };
       } catch (err) {
         if (isRetryableNetworkOrUpstreamError(err)) {
-          throw err;
+          // Encode structured JobError into the Error message so Cloudflare Workflows'
+          // RPC serialization preserves code/status/message if retries are exhausted.
+          throw new Error(`${WORKFLOW_JOB_ERROR_PREFIX}${JSON.stringify(toJobError(err))}`);
         }
         return { ok: false, error: toJobError(err) };
       }
@@ -695,6 +723,6 @@ export async function runExtractionWorkflow(
       status: 422,
     });
   } catch (err) {
-    return await failAndReturn(toJobError(err));
+    return await failAndReturn(decodeWorkflowJobError(err));
   }
 }
