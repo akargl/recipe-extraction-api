@@ -46,7 +46,8 @@ pnpm dev
 # or build & start
 pnpm build && pnpm start
 
-# Cloudflare Workers local dev (requires apps/cloudflare/.dev.vars)
+# Cloudflare Workers local dev (requires apps/cloudflare/wrangler.toml and .dev.vars)
+cp apps/cloudflare/wrangler.toml.example apps/cloudflare/wrangler.toml
 cp apps/cloudflare/.dev.vars.example apps/cloudflare/.dev.vars
 pnpm --filter @recipe-extraction/cloudflare db:migrate:local
 pnpm cf:dev
@@ -61,6 +62,15 @@ pnpm --filter @recipe-extraction/cloudflare exec wrangler secret put IMPORTLY_AP
 pnpm --filter @recipe-extraction/cloudflare db:migrate:remote
 pnpm cf:deploy
 ```
+
+### CI & Automatic Deploys (GitHub Actions)
+
+[`.github/workflows/ci-deploy.yml`](./.github/workflows/ci-deploy.yml) runs `pnpm build`, `pnpm typecheck`, `pnpm test`, and a Cloudflare Worker dry-run bundle check on every pull request and push to `main`. Pushes to `main` (and manual `workflow_dispatch` runs) automatically apply remote D1 migrations and deploy the Worker once tests pass.
+
+Configure these repository secrets in GitHub (**Settings → Secrets and variables → Actions**):
+- `CLOUDFLARE_API_TOKEN` (permissions: Workers Scripts Edit, D1 Edit, Workflows Edit)
+- `CLOUDFLARE_ACCOUNT_ID`
+- `CLOUDFLARE_D1_DATABASE_ID` (injected into `apps/cloudflare/wrangler.toml.example` during deploy)
 
 ### Cloudflare Free Tier Notes
 
