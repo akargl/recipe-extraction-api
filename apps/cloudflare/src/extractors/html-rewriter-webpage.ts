@@ -1,6 +1,7 @@
 import {
   AppError,
   assertValidHtmlResponse,
+  buildMicrodataRecipe,
   extractRecipeFromJsonLdBlocks,
   fetchHtmlResponse,
   MAX_INPUT_CHARS,
@@ -9,8 +10,6 @@ import {
   type ExtractionResult,
   type FetchHtmlOptions,
   type RecipeSourceMetadata,
-  type SchemaHowToStep,
-  type SchemaOrgRecipe,
 } from "@recipe-extraction/core/edge";
 
 export type ParsedWebpageResult =
@@ -153,63 +152,6 @@ async function readPreviewBytes(response: Response, maxBytes: number): Promise<s
     offset += chunk.byteLength;
   }
   return new TextDecoder("utf-8", { fatal: false, ignoreBOM: false }).decode(combined);
-}
-
-function buildMicrodataRecipe(
-  props: Map<string, string[]>,
-  fallbackTitle: string | undefined,
-  sourceUrl: string,
-): SchemaOrgRecipe | undefined {
-  const firstProp = (prop: string): string | undefined => props.get(prop)?.[0];
-  const allProps = (prop: string): string[] => props.get(prop) ?? [];
-
-  const ingredients = [...allProps("recipeIngredient"), ...allProps("ingredients")];
-  const instructionTexts = allProps("recipeInstructions");
-  const instructions: SchemaHowToStep[] = instructionTexts.map((text) => ({
-    "@type": "HowToStep",
-    text,
-  }));
-
-  if (ingredients.length === 0 && instructions.length === 0) {
-    return undefined;
-  }
-
-  const name = firstProp("name") ?? fallbackTitle;
-  if (!name) return undefined;
-
-  const recipe: SchemaOrgRecipe = {
-    "@context": "https://schema.org",
-    "@type": "Recipe",
-    name,
-    url: sourceUrl,
-  };
-
-  const description = firstProp("description");
-  if (description) recipe.description = description;
-  const image = firstProp("image");
-  if (image) recipe.image = image;
-  const author = firstProp("author");
-  if (author) recipe.author = { "@type": "Person", name: author };
-
-  const prepTime = firstProp("prepTime");
-  if (prepTime) recipe.prepTime = prepTime;
-  const cookTime = firstProp("cookTime");
-  if (cookTime) recipe.cookTime = cookTime;
-  const totalTime = firstProp("totalTime");
-  if (totalTime) recipe.totalTime = totalTime;
-  const recipeYield = firstProp("recipeYield");
-  if (recipeYield) recipe.recipeYield = recipeYield;
-  const recipeCategory = firstProp("recipeCategory");
-  if (recipeCategory) recipe.recipeCategory = recipeCategory;
-  const recipeCuisine = firstProp("recipeCuisine");
-  if (recipeCuisine) recipe.recipeCuisine = recipeCuisine;
-  const keywords = firstProp("keywords");
-  if (keywords) recipe.keywords = keywords;
-
-  if (ingredients.length > 0) recipe.recipeIngredient = ingredients;
-  if (instructions.length > 0) recipe.recipeInstructions = instructions;
-
-  return recipe;
 }
 
 /**

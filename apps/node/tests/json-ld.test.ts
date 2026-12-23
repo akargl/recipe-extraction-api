@@ -4,6 +4,16 @@ import { extractRecipeJsonLd } from "../src/extractors/json-ld.js";
 import { extractRecipeMicrodata } from "../src/extractors/microdata.js";
 
 describe("extractRecipeJsonLd", () => {
+  it("preserves raw JSON-LD script text and accepts MIME parameters", () => {
+    const html = `<script type="APPLICATION/LD+JSON; charset=utf-8">
+      {"@type":"Recipe","name":"Salt &amp; Pepper","recipeIngredient":["1 < 2"]}
+    </script>`;
+    expect(extractRecipeJsonLd(html)).toMatchObject({
+      name: "Salt &amp; Pepper",
+      recipeIngredient: ["1 < 2"],
+    });
+  });
+
   it("extracts a top-level Recipe JSON-LD untouched while normalizing @context", () => {
     const html = `
       <html><head>
@@ -126,6 +136,26 @@ describe("extractRecipeMicrodata", () => {
 });
 
 describe("extractHtmlText", () => {
+  it("reads fragments without leaking the head or hidden content into the text", () => {
+    const doc = extractHtmlText(`
+      <title>Food &amp; drink</title>
+      <meta name="twitter:image" content="/soup.jpg">
+      <meta property="article:author" content="Ada">
+      <aside><article>${"Hidden recipe ".repeat(30)}</article></aside>
+      <div role="banner">Ad</div>
+      <main><p>Use &frac12; cup <b>milk</b>.<br>Stir &amp; serve.</p></main>
+      <div aria-hidden="true">Hidden</div>
+      <p>Serve warm.</p>
+    `);
+    expect(doc.metadata).toEqual({ title: "Food & drink", image: "/soup.jpg", author: "Ada" });
+    expect(doc.text).toBe("Use ½ cup milk.\nStir & serve.\nServe warm.");
+  });
+
+  it("handles deeply nested markup without recursion", () => {
+    const html = "<main>" + "<span>".repeat(10000) + "Mix well." + "</span>".repeat(10000) + "</main>";
+    expect(extractHtmlText(html).text).toBe("Mix well.");
+  });
+
   it("strips navigation/scripts and preserves structured main content", () => {
     const html = `
       <html>

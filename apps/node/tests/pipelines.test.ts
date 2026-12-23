@@ -1,4 +1,5 @@
 import { MockLanguageModelV4 } from "ai/test";
+import { parseDocument } from "htmlparser2";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   AppError,
@@ -14,6 +15,11 @@ import { LocalExtractionJobQueue } from "../src/jobs/local-job-queue.js";
 import { SqliteJobQueueStore } from "../src/jobs/sqlite-job-store.js";
 import type { Transcriber } from "../src/transcription/types.js";
 import { YtDlpVideoSourceProvider } from "../src/video/ytdlp-provider.js";
+
+vi.mock(import("htmlparser2"), async (importOriginal) => {
+  const actual = await importOriginal();
+  return { ...actual, parseDocument: vi.fn(actual.parseDocument) };
+});
 
 function createMockLlm(handler: (userPrompt: string) => unknown): MockLanguageModelV4 {
   return new MockLanguageModelV4({
@@ -78,7 +84,59 @@ describe("WebpageRecipeExtractor", () => {
     expect(llm.doGenerateCalls).toHaveLength(0);
   });
 
-  it("falls back to LLM extraction when no structured schema exists", async () => {
+  it("uses microdata and the implicit head when JSON-LD is unusable", async () => {
+    const llm = createMockLlm(() => {
+      throw new Error("LLM should not be called");
+    });
+    const extractor = new WebpageRecipeExtractor(
+      new LlmRecipeExtractor(llm),
+      { timeoutMs: 5000, maxBytes: 1024 * 1024 },
+      async (url) => ({
+        finalUrl: url.href,
+        contentType: "text/html",
+        html: `<!doctype html><html>
+          <!-- No explicit head or body -->
+          <title>Recipe blog</title>
+          <base href="/recipes/">
+          <link rel="alternate CANONICAL" href="soup?a=1&amp;b=2">
+          <script type="application/ld+json">{broken}</script>
+          <article itemscope itemtype="https://schema.org/Recipe">
+            <div itemprop="author" itemscope itemtype="https://schema.org/Person">
+              <span itemprop="name">Chef Ada</span>
+            </div>
+            <h1 itemprop="name">Pea &amp; mint soup</h1>
+            <meta itemprop="prepTime" content="PT5M">
+            <data itemprop="recipeYield" value="2">Two portions</data>
+            <img itemprop="image" src="/soup.jpg">
+            <ul><li itemprop="recipeIngredient">&frac12; cup peas<li itemprop="ingredients">Mint</ul>
+          </article></html>`,
+      }),
+    );
+
+    const result = await extractor.extract(new URL("https://example.com/print"));
+    expect(result.method).toBe("microdata");
+    expect(result.sourceUrl).toBe("https://example.com/recipes/soup?a=1&b=2");
+    expect(result.recipe).toMatchObject({
+      name: "Pea & mint soup",
+      url: result.sourceUrl,
+      author: { "@type": "Person", name: "Chef Ada" },
+      prepTime: "PT5M",
+      recipeYield: "2",
+      image: "/soup.jpg",
+      recipeIngredient: ["½ cup peas", "Mint"],
+    });
+    expect(llm.doGenerateCalls).toHaveLength(0);
+  });
+
+  it.each(["<p>Body</p>", "Body text", "<head><title>Title</title><main>Body</main>"])(
+    "ignores canonical links after body content without an explicit body tag (%s)",
+    (prefix) => {
+      const url = "https://example.com/real";
+      expect(resolveCanonicalWebUrl(prefix + '<link rel="canonical" href="/other">', url)).toBe(url);
+    },
+  );
+
+  it("parses HTML only once even when falling back to LLM extraction", async () => {
     const llm = createMockLlm(() => ({
       hasRecipe: true,
       isComplete: true,
@@ -99,7 +157,9 @@ describe("WebpageRecipeExtractor", () => {
       }),
     );
 
+    vi.mocked(parseDocument).mockClear();
     const result = await extractor.extract(new URL("https://example.com/carrots"));
+    expect(parseDocument).toHaveBeenCalledTimes(1);
     expect(result.method).toBe("webpage-llm");
     expect(result.recipe["@context"]).toBe("https://schema.org");
     expect(result.recipe["@type"]).toBe("Recipe");
