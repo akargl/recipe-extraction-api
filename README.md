@@ -27,7 +27,7 @@ This repository is a `pnpm` workspace maintaining both deployment targets from a
 ## Setup (Local / VPS Node Runtime)
 
 Prerequisites:
-- Node.js 22+ & `pnpm`
+- Node.js 26.15.1+ (`nvm install`) & `pnpm` 12.30.1
 - `yt-dlp`, `ffmpeg`, and `whisper-cli` (`whisper.cpp`) for local video/audio extraction (not required when `VIDEO_PROVIDER=importly`)
 - Ollama running locally (or an OpenAI-compatible / Anthropic API key)
 
@@ -65,7 +65,7 @@ pnpm cf:deploy
 
 ### CI & Automatic Deploys
 
-- **GitHub Actions CI ([`.github/workflows/ci.yml`](./.github/workflows/ci.yml)):** Runs `pnpm build`, `pnpm typecheck`, `pnpm test`, and a Cloudflare Worker dry-run bundle check on every pull request and push to `main`. Branch protection on `main` requires the `Tests` check to pass before merging.
+- **GitHub Actions CI ([`.github/workflows/ci.yml`](./.github/workflows/ci.yml)):** Runs `pnpm audit`, `pnpm build`, `pnpm typecheck`, `pnpm test`, and a Cloudflare Worker dry-run bundle check on every pull request and push to `main`. Branch protection on `main` requires the `Tests` check to pass before merging.
 - **Cloudflare Workers Builds (native Git deploy from `main`):** Connect `recipe-extraction-api` in Cloudflare (**Workers & Pages → recipe-extraction-api → Settings → Build**) with:
   - **Production branch:** `main` (preview deploys disabled)
   - **Root directory:** `/`
