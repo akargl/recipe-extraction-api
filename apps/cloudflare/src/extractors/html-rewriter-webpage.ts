@@ -82,14 +82,32 @@ interface ActiveItemProp {
 // HTML names have at most 31 characters. Numeric references can have leading zeros.
 const INCOMPLETE_REFERENCE = /&(?:[a-zA-Z0-9]{0,31}|#(?:[0-9]*|[xX][0-9a-fA-F]*))$/;
 
+// Only the numeric value and radix matter for the next chunk. Keep consuming
+// digits after overflow so the decoder emits exactly one replacement character.
+function compactReference(reference: string): string {
+  if (reference.length <= 10 || !reference.startsWith("&#")) return reference;
+  const hex = reference[2] === "x" || reference[2] === "X";
+  const radix = hex ? 16 : 10;
+  const value = Number.parseInt(reference.slice(hex ? 3 : 2), radix);
+  return (hex ? "&#x" : "&#") + Math.min(value, 0x110000).toString(radix);
+}
+
 // HTMLRewriter can split a reference across chunks. Carry only a possible
 // unfinished reference, and always flush it before crossing a node boundary.
-function decodeTextNodes(consume: (text: string) => void): (chunk: Text) => void {
+function decodeTextNodes(
+  active: () => boolean,
+  consume: (text: string) => void,
+): (chunk: Text) => void {
   let pending = "";
   return (chunk) => {
+    if (!active()) {
+      pending = "";
+      return;
+    }
     const raw = pending + chunk.text;
     pending = chunk.lastInTextNode ? "" : (INCOMPLETE_REFERENCE.exec(raw)?.[0] ?? "");
     const complete = pending ? raw.slice(0, -pending.length) : raw;
+    pending = compactReference(pending);
     if (complete) consume(decodeHTML(complete));
   };
 }
@@ -285,11 +303,10 @@ export async function parseHtmlResponseWithRewriter(
           inTitle = false;
         });
       },
-      text: decodeTextNodes((text) => {
-        if (inTitle && titleText.length < 512) {
-          titleText += text;
-        }
-      }),
+      text: decodeTextNodes(
+        () => inTitle && titleText.length < 512,
+        (text) => { titleText += text; },
+      ),
     })
     .on("h1", {
       element(el) {
@@ -301,11 +318,10 @@ export async function parseHtmlResponseWithRewriter(
           });
         }
       },
-      text: decodeTextNodes((text) => {
-        if (inFirstH1 && firstH1Text.length < 512) {
-          firstH1Text += text;
-        }
-      }),
+      text: decodeTextNodes(
+        () => inFirstH1 && firstH1Text.length < 512,
+        (text) => { firstH1Text += text; },
+      ),
     })
     .on("script", {
       element(el) {
@@ -341,14 +357,16 @@ export async function parseHtmlResponseWithRewriter(
           });
         }
       },
-      text: decodeTextNodes((text) => {
-        if (!inRecipeMicrodata || activeProps.length === 0) return;
-        for (const prop of activeProps) {
-          if (prop.text.length < 4096) {
-            prop.text += text;
+      text: decodeTextNodes(
+        () => inRecipeMicrodata && activeProps.some((prop) => prop.text.length < 4096),
+        (text) => {
+          for (const prop of activeProps) {
+            if (prop.text.length < 4096) {
+              prop.text += text;
+            }
           }
-        }
-      }),
+        },
+      ),
     })
     .on("[itemscope]", {
       element(el) {
@@ -449,15 +467,18 @@ export async function parseHtmlResponseWithRewriter(
       },
     })
     .on("body", {
-      text: decodeTextNodes((text) => {
-        if (stage2ScriptDepth > 0) return;
-        if (mainDepth > 0 && mainText.length < TEXT_BUFFER_HARD_CAP) {
-          mainText += text;
-        }
-        if (bodyText.length < TEXT_BUFFER_HARD_CAP) {
-          bodyText += text;
-        }
-      }),
+      text: decodeTextNodes(
+        () => stage2ScriptDepth === 0 && (bodyText.length < TEXT_BUFFER_HARD_CAP ||
+          (mainDepth > 0 && mainText.length < TEXT_BUFFER_HARD_CAP)),
+        (text) => {
+          if (mainDepth > 0 && mainText.length < TEXT_BUFFER_HARD_CAP) {
+            mainText += text;
+          }
+          if (bodyText.length < TEXT_BUFFER_HARD_CAP) {
+            bodyText += text;
+          }
+        },
+      ),
     });
 
   // Stream Stage 1 -> Stage 2 and drain output without holding full HTML in memory.

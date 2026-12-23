@@ -43,6 +43,7 @@ export const microdata = {
 export const rawJsonLd = {
   async test() {
     await assertRecipe([jsonLdHtml], "json-ld", jsonLdExpected);
+    await assertRecipe([...jsonLdHtml], "json-ld", jsonLdExpected);
   },
 };
 
@@ -50,11 +51,33 @@ export const readableText = {
   async test() {
     const html = '<html><head><title>Pea &amp; mint soup</title></head><body><main>' +
       '<p>Add &frac12; cup peas &amp; stir gently with the mint until soft.</p></main></body></html>';
-    const parsed = await parseHtmlResponseWithRewriter(htmlResponse([html]), pageUrl, { maxBytes: 100_000 });
+    const parsed = await parseHtmlResponseWithRewriter(htmlResponse([...html]), pageUrl, { maxBytes: 100_000 });
     if (parsed.kind !== "needs_llm" ||
         parsed.metadata.title !== "Pea & mint soup" ||
         !parsed.text.includes("Add ½ cup peas & stir gently")) {
       throw new Error(`Unexpected fallback: ${JSON.stringify(parsed)}`);
+    }
+  },
+};
+
+export const longReferences = {
+  async test() {
+    const zeros = Array<string>(100).fill("0".repeat(100));
+    const overflow = Array<string>(100).fill("9".repeat(100));
+    const chunks = [
+      '<html><head><base href="/soup&amp;mint/"><link rel="canonical" href="recipe">',
+      '<meta name="author" content="Pea &amp; Co"><meta property="og:image" content="a&amp;b">',
+      '</head><body><h1>Pea &am', 'p; mint</h1><p>Add &#', ...zeros, '189; cup peas and &#X',
+      ...zeros, 'B', 'C; cup mint. Ignore &#', ...overflow, '; and &#x', ...overflow, 'a;.</p></body></html>',
+    ];
+    const parsed = await parseHtmlResponseWithRewriter(htmlResponse(chunks), pageUrl, { maxBytes: 100_000 });
+    if (parsed.kind !== "needs_llm" ||
+        parsed.sourceUrl !== "https://example.com/soup&mint/recipe" ||
+        parsed.metadata.title !== "Pea & mint" ||
+        parsed.metadata.author !== "Pea & Co" ||
+        parsed.metadata.image !== "a&b" ||
+        !parsed.text.includes("Add ½ cup peas and ¼ cup mint. Ignore � and �.")) {
+      throw new Error(`Unexpected long reference result: ${JSON.stringify(parsed)}`);
     }
   },
 };
