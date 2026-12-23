@@ -63,14 +63,19 @@ pnpm --filter @recipe-extraction/cloudflare db:migrate:remote
 pnpm cf:deploy
 ```
 
-### CI & Automatic Deploys (GitHub Actions)
+### CI & Automatic Deploys
 
-[`.github/workflows/ci-deploy.yml`](./.github/workflows/ci-deploy.yml) runs `pnpm build`, `pnpm typecheck`, `pnpm test`, and a Cloudflare Worker dry-run bundle check on every pull request and push to `main`. Pushes to `main` (and manual `workflow_dispatch` runs) automatically apply remote D1 migrations and deploy the Worker once tests pass.
-
-Configure these repository secrets in GitHub (**Settings → Secrets and variables → Actions**):
-- `CLOUDFLARE_API_TOKEN` (permissions: Workers Scripts Edit, D1 Edit, Workflows Edit)
-- `CLOUDFLARE_ACCOUNT_ID`
-- `CLOUDFLARE_D1_DATABASE_ID` (injected into `apps/cloudflare/wrangler.toml.example` during deploy)
+- **GitHub Actions CI ([`.github/workflows/ci.yml`](./.github/workflows/ci.yml)):** Runs `pnpm build`, `pnpm typecheck`, `pnpm test`, and a Cloudflare Worker dry-run bundle check on every pull request and push to `main`. Branch protection on `main` requires the `Tests` check to pass before merging.
+- **Cloudflare Workers Builds (native Git deploy from `main`):** Connect `recipe-extraction-api` in Cloudflare (**Workers & Pages → recipe-extraction-api → Settings → Build**) with:
+  - **Production branch:** `main` (preview deploys disabled)
+  - **Root directory:** `/`
+  - **Build command:** `pnpm --filter @recipe-extraction/core build && pnpm --filter @recipe-extraction/cloudflare run cf:prepare`
+  - **Deploy command:** `pnpm --filter @recipe-extraction/cloudflare run db:migrate:remote && pnpm --filter @recipe-extraction/cloudflare run deploy`
+  - **Build watch paths (include):** `apps/cloudflare/**`, `packages/core/**`, `package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`
+  - **Build variables / secrets:**
+    - `CLOUDFLARE_D1_DATABASE_ID` (required) — your D1 database UUID, injected into `apps/cloudflare/wrangler.toml.example` during builds so `apps/cloudflare/wrangler.toml` stays gitignored
+    - `PUBLIC_BASE_URL` (optional) — your Worker's public URL for signed Importly webhooks
+    - `IMPORTLY_MAX_COST_DOLLARS` (optional) — per-job Importly cost cap
 
 ### Cloudflare Free Tier Notes
 
