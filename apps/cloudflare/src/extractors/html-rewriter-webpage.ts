@@ -1,3 +1,4 @@
+import { decodeHTML, decodeHTMLAttribute } from "entities/decode";
 import {
   AppError,
   assertValidHtmlResponse,
@@ -76,6 +77,44 @@ interface ActiveItemProp {
   attrValue: string | undefined;
   nestedDepth: number;
   text: string;
+}
+
+// HTML names have at most 31 characters. Numeric references can have leading zeros.
+const INCOMPLETE_REFERENCE = /&(?:[a-zA-Z0-9]{0,31}|#(?:[0-9]*|[xX][0-9a-fA-F]*))$/;
+
+// Only the numeric value and radix matter for the next chunk. Keep consuming
+// digits after overflow so the decoder emits exactly one replacement character.
+function compactReference(reference: string): string {
+  if (reference.length <= 10 || !reference.startsWith("&#")) return reference;
+  const hex = reference[2] === "x" || reference[2] === "X";
+  const radix = hex ? 16 : 10;
+  const value = Number.parseInt(reference.slice(hex ? 3 : 2), radix);
+  return (hex ? "&#x" : "&#") + Math.min(value, 0x110000).toString(radix);
+}
+
+// HTMLRewriter can split a reference across chunks. Carry only a possible
+// unfinished reference, and always flush it before crossing a node boundary.
+function decodeTextNodes(
+  active: () => boolean,
+  consume: (text: string) => void,
+): (chunk: Text) => void {
+  let pending = "";
+  return (chunk) => {
+    if (!active()) {
+      pending = "";
+      return;
+    }
+    const raw = pending + chunk.text;
+    pending = chunk.lastInTextNode ? "" : (INCOMPLETE_REFERENCE.exec(raw)?.[0] ?? "");
+    const complete = pending ? raw.slice(0, -pending.length) : raw;
+    pending = compactReference(pending);
+    if (complete) consume(decodeHTML(complete));
+  };
+}
+
+function getDecodedAttribute(el: Element, name: string): string | null {
+  const raw = el.getAttribute(name);
+  return raw === null ? null : decodeHTMLAttribute(raw);
 }
 
 function normalizeWhitespace(value: string): string {
@@ -226,29 +265,29 @@ export async function parseHtmlResponseWithRewriter(
     .on("head base[href]", {
       element(el) {
         if (baseHref === undefined) {
-          const href = el.getAttribute("href")?.trim();
+          const href = getDecodedAttribute(el, "href")?.trim();
           if (href) baseHref = href;
         }
       },
     })
     .on("head link[rel][href]", {
       element(el) {
-        const rel = el.getAttribute("rel") ?? "";
+        const rel = getDecodedAttribute(el, "rel") ?? "";
         const tokens = rel
           .trim()
           .toLowerCase()
           .split(/\s+/)
           .filter(Boolean);
         if (!tokens.includes("canonical")) return;
-        const href = el.getAttribute("href")?.trim();
+        const href = getDecodedAttribute(el, "href")?.trim();
         if (href) canonicalCandidates.push(href);
       },
     })
     .on("meta", {
       element(el) {
-        const property = el.getAttribute("property")?.trim().toLowerCase();
-        const name = el.getAttribute("name")?.trim().toLowerCase();
-        const content = el.getAttribute("content")?.trim().slice(0, 2048);
+        const property = getDecodedAttribute(el, "property")?.trim().toLowerCase();
+        const name = getDecodedAttribute(el, "name")?.trim().toLowerCase();
+        const content = getDecodedAttribute(el, "content")?.trim().slice(0, 2048);
         if (!content) return;
         if (property === "og:title" && ogTitle === undefined) ogTitle = content;
         else if (property === "og:image" && ogImage === undefined) ogImage = content;
@@ -264,11 +303,10 @@ export async function parseHtmlResponseWithRewriter(
           inTitle = false;
         });
       },
-      text(chunk) {
-        if (inTitle && titleText.length < 512) {
-          titleText += chunk.text;
-        }
-      },
+      text: decodeTextNodes(
+        () => inTitle && titleText.length < 512,
+        (text) => { titleText += text; },
+      ),
     })
     .on("h1", {
       element(el) {
@@ -280,15 +318,14 @@ export async function parseHtmlResponseWithRewriter(
           });
         }
       },
-      text(chunk) {
-        if (inFirstH1 && firstH1Text.length < 512) {
-          firstH1Text += chunk.text;
-        }
-      },
+      text: decodeTextNodes(
+        () => inFirstH1 && firstH1Text.length < 512,
+        (text) => { firstH1Text += text; },
+      ),
     })
     .on("script", {
       element(el) {
-        const type = (el.getAttribute("type") ?? "").toLowerCase();
+        const type = (getDecodedAttribute(el, "type") ?? "").toLowerCase();
         if (type.includes("ld+json")) {
           inJsonLdScript = true;
           currentJsonLd = "";
@@ -304,6 +341,7 @@ export async function parseHtmlResponseWithRewriter(
       },
       text(chunk) {
         if (inJsonLdScript && currentJsonLd.length < 262_144) {
+          // Script text is raw JSON, not HTML text: preserve entity-like strings.
           currentJsonLd += chunk.text;
         }
       },
@@ -319,21 +357,23 @@ export async function parseHtmlResponseWithRewriter(
           });
         }
       },
-      text(chunk) {
-        if (!inRecipeMicrodata || activeProps.length === 0) return;
-        for (const prop of activeProps) {
-          if (prop.text.length < 4096) {
-            prop.text += chunk.text;
+      text: decodeTextNodes(
+        () => inRecipeMicrodata && activeProps.some((prop) => prop.text.length < 4096),
+        (text) => {
+          for (const prop of activeProps) {
+            if (prop.text.length < 4096) {
+              prop.text += text;
+            }
           }
-        }
-      },
+        },
+      ),
     })
     .on("[itemscope]", {
       element(el) {
         if (!inRecipeMicrodata) return;
         const tag = el.tagName.toLowerCase();
         if (VOID_HTML_TAGS.has(tag)) return;
-        const itemType = (el.getAttribute("itemtype") ?? "").toLowerCase();
+        const itemType = (getDecodedAttribute(el, "itemtype") ?? "").toLowerCase();
         if (itemType.includes("schema.org/recipe")) return;
         nestedMicrodataScopeDepth += 1;
         el.onEndTag(() => {
@@ -344,7 +384,7 @@ export async function parseHtmlResponseWithRewriter(
     .on("[itemprop]", {
       element(el) {
         if (!inRecipeMicrodata) return;
-        const rawProp = el.getAttribute("itemprop") ?? "";
+        const rawProp = getDecodedAttribute(el, "itemprop") ?? "";
         const names = rawProp
           .trim()
           .split(/\s+/)
@@ -353,11 +393,11 @@ export async function parseHtmlResponseWithRewriter(
 
         const tag = el.tagName.toLowerCase();
         let attrValue: string | undefined;
-        if (tag === "meta") attrValue = el.getAttribute("content") ?? "";
-        else if (tag === "time") attrValue = el.getAttribute("datetime") ?? undefined;
-        else if (tag === "img") attrValue = el.getAttribute("src") ?? "";
-        else if (tag === "a" || tag === "link") attrValue = el.getAttribute("href") ?? undefined;
-        else if (tag === "data") attrValue = el.getAttribute("value") ?? undefined;
+        if (tag === "meta") attrValue = getDecodedAttribute(el, "content") ?? "";
+        else if (tag === "time") attrValue = getDecodedAttribute(el, "datetime") ?? undefined;
+        else if (tag === "img") attrValue = getDecodedAttribute(el, "src") ?? "";
+        else if (tag === "a" || tag === "link") attrValue = getDecodedAttribute(el, "href") ?? undefined;
+        else if (tag === "data") attrValue = getDecodedAttribute(el, "value") ?? undefined;
 
         const entry: ActiveItemProp = {
           names,
@@ -427,15 +467,18 @@ export async function parseHtmlResponseWithRewriter(
       },
     })
     .on("body", {
-      text(chunk) {
-        if (stage2ScriptDepth > 0) return;
-        if (mainDepth > 0 && mainText.length < TEXT_BUFFER_HARD_CAP) {
-          mainText += chunk.text;
-        }
-        if (bodyText.length < TEXT_BUFFER_HARD_CAP) {
-          bodyText += chunk.text;
-        }
-      },
+      text: decodeTextNodes(
+        () => stage2ScriptDepth === 0 && (bodyText.length < TEXT_BUFFER_HARD_CAP ||
+          (mainDepth > 0 && mainText.length < TEXT_BUFFER_HARD_CAP)),
+        (text) => {
+          if (mainDepth > 0 && mainText.length < TEXT_BUFFER_HARD_CAP) {
+            mainText += text;
+          }
+          if (bodyText.length < TEXT_BUFFER_HARD_CAP) {
+            bodyText += text;
+          }
+        },
+      ),
     });
 
   // Stream Stage 1 -> Stage 2 and drain output without holding full HTML in memory.

@@ -9,6 +9,13 @@ import {
   VideoRecipeExtractor,
   type JobSnapshot,
 } from "@recipe-extraction/core";
+import {
+  jsonLdExpected,
+  jsonLdHtml,
+  microdataExpected,
+  microdataHtml,
+  pageUrl,
+} from "../../../tests/fixtures/html-entities.js";
 import { resolveCanonicalWebUrl, WebpageRecipeExtractor } from "../src/extractors/webpage.js";
 import type { MediaDownloader, VideoMetadata } from "../src/extractors/ytdlp.js";
 import { LocalExtractionJobQueue } from "../src/jobs/local-job-queue.js";
@@ -81,6 +88,23 @@ describe("WebpageRecipeExtractor", () => {
     const result = await extractor.extract(new URL("https://example.com/cake"));
     expect(result.method).toBe("json-ld");
     expect(result.recipe.name).toBe("Direct JSON-LD Cake");
+    expect(llm.doGenerateCalls).toHaveLength(0);
+  });
+
+  it.each([
+    { method: "microdata", html: microdataHtml, expected: microdataExpected },
+    { method: "json-ld", html: jsonLdHtml, expected: jsonLdExpected },
+  ])("matches the native Worker $method entity fixture", async ({ method, html, expected }) => {
+    const llm = createMockLlm(() => { throw new Error("LLM should not be called"); });
+    const extractor = new WebpageRecipeExtractor(
+      new LlmRecipeExtractor(llm),
+      { timeoutMs: 5000, maxBytes: 100_000 },
+      async () => ({ finalUrl: pageUrl, contentType: "text/html", html }),
+    );
+    const result = await extractor.extract(new URL(pageUrl));
+    expect(result.method).toBe(method);
+    expect(result.sourceUrl).toBe(expected.url);
+    expect(result.recipe).toMatchObject(expected);
     expect(llm.doGenerateCalls).toHaveLength(0);
   });
 

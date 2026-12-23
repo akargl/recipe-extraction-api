@@ -1,0 +1,5 @@
+{
+  "name": "recipe-extraction-native-tests",
+  "main": "native-html-rewriter.ts",
+  "compatibility_date": "2026-12-17"
+}

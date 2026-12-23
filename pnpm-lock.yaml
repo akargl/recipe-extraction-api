@@ -197,6 +197,9 @@ importers:
       '@recipe-extraction/core':
         specifier: workspace:*
         version: link:../../packages/core
+      entities:
+        specifier: ^8.1.0
+        version: 8.1.0
       hono:
         specifier: ^5.0.5
         version: 5.0.5
@@ -207,12 +210,18 @@ importers:
       '@cloudflare/workers-types':
         specifier: ^5.20261217.1
         version: 5.20261217.1
+      esbuild:
+        specifier: ^0.28.2
+        version: 0.28.2
       typescript:
         specifier: ^7.1.2
         version: 7.1.2
       vitest:
         specifier: ^5.1.2
         version: 5.1.2(@types/node@26.6.12)(vite@7.3.8(@types/node@26.6.12)(tsx@4.23.16))
+      workerd:
+        specifier: 1.20261217.1
+        version: 1.20261217.1
       wrangler:
         specifier: ^4.177.0
         version: 4.177.0(@types/node@26.6.12)(vitest@5.1.2(@types/node@26.6.12)(vite@7.3.8(@types/node@26.6.12)(tsx@4.23.16)))
