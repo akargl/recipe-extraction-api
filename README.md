@@ -21,7 +21,7 @@ TypeScript REST API built with [Hono](https://hono.dev/) that extracts recipes f
 This repository is a `pnpm` workspace maintaining both deployment targets from a single shared core:
 
 - [`packages/core`](./packages/core) (`@recipe-extraction/core`): Web-standard domain logic (Zod schemas, LLM prompt/extractor, Importly API client, URL normalization, Web Crypto API key auth, and Hono HTTP routes) with zero `node:*` imports. Exports `@recipe-extraction/core/edge` without `hono-openapi` so Cloudflare bundles stay lean.
-- [`apps/node`](./apps/node) (`@recipe-extraction/node`): Local / VPS Node.js server (`@hono/node-server`, Cheerio HTML parser, local `node:sqlite` cache/job queue, `yt-dlp`, `whisper-cli`, OpenAI Whisper, Ollama).
+- [`apps/node`](./apps/node) (`@recipe-extraction/node`): Local / VPS Node.js server (`@hono/node-server`, a single `htmlparser2` parse per webpage, local `node:sqlite` cache/job queue, `yt-dlp`, `whisper-cli`, OpenAI Whisper, Ollama).
 - [`apps/cloudflare`](./apps/cloudflare) (`@recipe-extraction/cloudflare`): Cloudflare Workers Free Tier deployment using **Cloudflare Workflows** (no Queues), **Cloudflare D1** (SQLite cache & job store), native streaming **`HTMLRewriter`** (Rust `lol-html`), Importly.io webhooks (with durable `step.sleep()` fallback), static `openapi.json`, and nightly Cron pruning.
 
 ## Setup (Local / VPS Node Runtime)
@@ -79,7 +79,7 @@ pnpm cf:deploy
 
 ### Cloudflare Free Tier Notes
 
-- **10 ms CPU limit per invocation:** `apps/cloudflare` strips `cheerio` and uses chained native Rust `HTMLRewriter` streams (zero JS DOM tree) plus Cloudflare Workflows step isolation so HTML parsing, Importly calls, and LLM schema validation each receive a fresh 10 ms CPU budget.
+- **10 ms CPU limit per invocation:** `apps/cloudflare` uses chained native Rust `HTMLRewriter` streams (zero JS DOM tree) plus Cloudflare Workflows step isolation so HTML parsing, Importly calls, and LLM schema validation each receive a fresh 10 ms CPU budget.
 - **50 external subrequests limit:** Configure `PUBLIC_BASE_URL` and `IMPORTLY_WEBHOOK_SECRET` to enable signed Importly webhook callbacks (`POST /internal/webhooks/importly`) resuming `step.waitForEvent()` with zero polling subrequests; if omitted, Workflows fall back to durable `step.sleep()` polling (1 subrequest per Workflow step).
 - **D1 write quota & SSE:** `D1RecipeCache` skips per-read `hit_count` updates to conserve D1's 100k writes/day free quota, and `GET /jobs/:id/events` polls D1 up to `JOBS_SSE_MAX_POLLS` (default `35`) before closing cleanly so browser `EventSource` clients auto-reconnect with `Last-Event-ID`.
 

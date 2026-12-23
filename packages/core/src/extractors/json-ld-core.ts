@@ -130,7 +130,7 @@ export function parseJsonLdBlock(raw: string): unknown | undefined {
 
 /**
  * Extracts an existing https://schema.org/Recipe JSON-LD object from raw `<script type="application/ld+json">`
- * text blocks (runtime-agnostic: used by both Cheerio in Node and HTMLRewriter in Cloudflare Workers).
+ * text blocks (runtime-agnostic: used by both htmlparser2 in Node and HTMLRewriter in Cloudflare Workers).
  */
 export function extractRecipeFromJsonLdBlocks(
   rawBlocks: Iterable<string>,

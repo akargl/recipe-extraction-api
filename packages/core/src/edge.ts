@@ -5,6 +5,7 @@ export * from "./docs.js";
 export * from "./errors.js";
 export * from "./extractors/canonical-url.js";
 export * from "./extractors/json-ld-core.js";
+export * from "./extractors/microdata.js";
 export * from "./extractors/service.js";
 export * from "./extractors/types.js";
 export * from "./extractors/video.js";

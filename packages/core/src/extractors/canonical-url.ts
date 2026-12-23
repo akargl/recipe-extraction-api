@@ -31,7 +31,7 @@ function isSameSiteCanonical(pageUrl: URL, candidate: URL): boolean {
 
 /**
  * Selects the canonical URL for a fetched HTML page from extracted `<base href>` and
- * `<link rel="canonical" href>` values (runtime-agnostic: shared by Node/Cheerio and Workers/HTMLRewriter).
+ * `<link rel="canonical" href>` values (runtime-agnostic: shared by Node/htmlparser2 and Workers/HTMLRewriter).
  */
 export function selectCanonicalWebUrl(
   finalUrl: string,

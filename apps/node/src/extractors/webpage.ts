@@ -1,4 +1,5 @@
-import * as cheerio from "cheerio";
+import { isTag, isText, type Document } from "domhandler";
+import { parseDocument } from "htmlparser2";
 import {
   AppError,
   selectCanonicalWebUrl,
@@ -10,6 +11,7 @@ import {
   type WebpageExtractOptions,
 } from "@recipe-extraction/core";
 import { fetchHtmlPageNode } from "../utils/dns.js";
+import { asDocument } from "./html-document.js";
 import { extractHtmlText } from "./html-text.js";
 import { extractRecipeJsonLd } from "./json-ld.js";
 import { extractRecipeMicrodata } from "./microdata.js";
@@ -17,30 +19,33 @@ import { extractRecipeMicrodata } from "./microdata.js";
 export type PageFetcher = (url: URL, options: FetchHtmlOptions) => Promise<FetchedPage>;
 export type { WebpageExtractOptions };
 
-/**
- * Resolves the canonical URL for a fetched HTML page.
- * Prefers a valid same-site `<head><link rel="canonical" href="..."></head>` when present and not
- * collapsed to the site root for a non-root page, falling back to `finalUrl`, then strips tracking
- * params and fragments.
- */
-export function resolveCanonicalWebUrl(html: string, finalUrl: string): string {
-  const $ = cheerio.load(html);
-  const baseHref = $("head base[href]").first().attr("href")?.trim();
+const HEAD_TAGS = new Set([
+  "base", "basefont", "bgsound", "link", "meta", "noframes", "noscript", "script", "style",
+  "template", "title",
+]);
 
+/** Read only leading head content, even when the HTML omits <html>, <head> or </head>. */
+export function resolveCanonicalWebUrl(html: string | Document, finalUrl: string): string {
+  let baseHref: string | undefined;
   const canonicalCandidates: string[] = [];
-  $("head link[rel][href]").each((_, el) => {
-    const rel = $(el).attr("rel") ?? "";
-    const tokens = rel
-      .trim()
-      .toLowerCase()
-      .split(/\s+/)
-      .filter(Boolean);
-    if (!tokens.includes("canonical")) return;
-    const href = $(el).attr("href")?.trim();
-    if (href) {
-      canonicalCandidates.push(href);
+  let node = asDocument(html).firstChild;
+  while (node) {
+    if (isText(node) && node.data.trim()) break;
+    if (isTag(node)) {
+      if (node.name === "html" || node.name === "head") {
+        node = node.firstChild;
+        continue;
+      }
+      if (!HEAD_TAGS.has(node.name)) break;
+
+      const href = node.attribs.href?.trim();
+      if (node.name === "base") baseHref ??= href;
+      if (node.name === "link" && href && /(?:^|\s)canonical(?:\s|$)/i.test(node.attribs.rel ?? "")) {
+        canonicalCandidates.push(href);
+      }
     }
-  });
+    node = node.next;
+  }
 
   return selectCanonicalWebUrl(finalUrl, baseHref, canonicalCandidates);
 }
@@ -64,10 +69,11 @@ export class WebpageRecipeExtractor implements WebpageExtractor {
       ...(options?.signal !== undefined ? { signal: options.signal } : {}),
     };
     const page = await this.fetcher(url, fetchOpts);
-    const sourceUrl = resolveCanonicalWebUrl(page.html, page.finalUrl);
+    const document = parseDocument(page.html);
+    const sourceUrl = resolveCanonicalWebUrl(document, page.finalUrl);
 
     // 1. Existing schema.org/Recipe JSON-LD takes highest precedence — return as-is.
-    const jsonLdRecipe = extractRecipeJsonLd(page.html, sourceUrl);
+    const jsonLdRecipe = extractRecipeJsonLd(document, sourceUrl);
     if (jsonLdRecipe) {
       return {
         recipe: jsonLdRecipe,
@@ -77,7 +83,7 @@ export class WebpageRecipeExtractor implements WebpageExtractor {
     }
 
     // 2. Fallback to HTML Microdata if present.
-    const microdataRecipe = extractRecipeMicrodata(page.html, sourceUrl);
+    const microdataRecipe = extractRecipeMicrodata(document, sourceUrl);
     if (microdataRecipe) {
       return {
         recipe: microdataRecipe,
@@ -87,7 +93,7 @@ export class WebpageRecipeExtractor implements WebpageExtractor {
     }
 
     // 3. Otherwise extract readable text from the page and parse via LLM.
-    const doc = extractHtmlText(page.html, sourceUrl);
+    const doc = extractHtmlText(document, sourceUrl);
     if (doc.text.length < 30) {
       throw new AppError(
         "NO_RECIPE_FOUND",

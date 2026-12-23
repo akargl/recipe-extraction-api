@@ -1,100 +1,50 @@
-import * as cheerio from "cheerio";
-import type { SchemaHowToStep, SchemaOrgRecipe } from "@recipe-extraction/core";
+import { isTag, type Document, type Element } from "domhandler";
+import { DomUtils } from "htmlparser2";
+import { buildMicrodataRecipe, type SchemaOrgRecipe } from "@recipe-extraction/core";
+import { asDocument, fallbackTitle } from "./html-document.js";
 
-function readPropValue($el: cheerio.Cheerio<any>): string {
-  const tag = ($el.prop("tagName") as string | undefined)?.toLowerCase();
-  if (tag === "meta") return ($el.attr("content") ?? "").trim();
-  if (tag === "time") return ($el.attr("datetime") ?? $el.text()).trim();
-  if (tag === "img") return ($el.attr("src") ?? "").trim();
-  if (tag === "a" || tag === "link") return ($el.attr("href") ?? $el.text()).trim();
-  if (tag === "data") return ($el.attr("value") ?? $el.text()).trim();
-  return $el.text().replace(/\s+/g, " ").trim();
+function readPropValue(el: Element): string {
+  const { name, attribs } = el;
+  if (name === "meta") return attribs.content ?? "";
+  if (name === "time") return attribs.datetime ?? DomUtils.textContent(el);
+  if (name === "img") return attribs.src ?? "";
+  if (name === "a" || name === "link") return attribs.href ?? DomUtils.textContent(el);
+  if (name === "data") return attribs.value ?? DomUtils.textContent(el);
+  return DomUtils.textContent(el).replace(/\s+/g, " ");
 }
 
-/**
- * Fallback extractor for older recipe sites that expose schema.org/Recipe via HTML Microdata
- * instead of JSON-LD script blocks.
- */
+function inNestedScope(el: Element, root: Element): boolean {
+  for (let parent = el.parent; parent && parent !== root; parent = parent.parent) {
+    if (isTag(parent) && parent.attribs.itemscope !== undefined) return true;
+  }
+  return false;
+}
+
+/** Fallback for older recipe sites that expose schema.org/Recipe via HTML Microdata. */
 export function extractRecipeMicrodata(
-  html: string,
+  html: string | Document,
   sourceUrl?: string,
 ): SchemaOrgRecipe | undefined {
-  const $ = cheerio.load(html);
-  const root = $('[itemscope][itemtype*="schema.org/Recipe"]').first();
-  if (root.length === 0) return undefined;
+  const doc = asDocument(html);
+  const root = DomUtils.findOne(
+    (el) => el.attribs.itemscope !== undefined && !!el.attribs.itemtype?.includes("schema.org/Recipe"),
+    doc,
+  );
+  if (!root) return undefined;
 
-  const firstProp = (prop: string): string | undefined => {
-    const $el = root.find(`[itemprop="${prop}"]`).first();
-    if ($el.length === 0) return undefined;
-    const val = readPropValue($el);
-    return val.length > 0 ? val : undefined;
-  };
-
-  const allProps = (prop: string): string[] => {
-    const values: string[] = [];
-    root.find(`[itemprop="${prop}"]`).each((_, el) => {
-      const val = readPropValue($(el));
-      if (val.length > 0) values.push(val);
-    });
-    return values;
-  };
-
-  const ingredients = [
-    ...allProps("recipeIngredient"),
-    ...allProps("ingredients"),
-  ];
-
-  const instructionTexts = allProps("recipeInstructions");
-  const instructions: SchemaHowToStep[] = instructionTexts.map((text) => ({
-    "@type": "HowToStep",
-    text,
-  }));
-
-  if (ingredients.length === 0 && instructions.length === 0) {
-    return undefined;
+  const props = new Map<string, string[]>();
+  const elements = DomUtils.findAll((el) => !!el.attribs.itemprop, root.children);
+  for (const el of elements) {
+    const value = readPropValue(el).trim();
+    if (!value) continue;
+    for (const key of el.attribs.itemprop!.split(/\s+/)) {
+      // A nested Person's name belongs to the author, not the recipe.
+      if (!key || (key === "name" && inNestedScope(el, root))) continue;
+      const values = props.get(key);
+      if (values) values.push(value);
+      else props.set(key, [value]);
+    }
   }
 
-  const name =
-    firstProp("name") ??
-    ($("h1").first().text().replace(/\s+/g, " ").trim() ||
-      $("title").first().text().replace(/\s+/g, " ").trim());
-  if (!name) return undefined;
-
-  const recipe: SchemaOrgRecipe = {
-    "@context": "https://schema.org",
-    "@type": "Recipe",
-    name,
-  };
-
-  const description = firstProp("description");
-  if (description) recipe.description = description;
-  if (sourceUrl) recipe.url = sourceUrl;
-
-  const image = firstProp("image");
-  if (image) recipe.image = image;
-
-  const author = firstProp("author");
-  if (author) {
-    recipe.author = { "@type": "Person", name: author };
-  }
-
-  const prepTime = firstProp("prepTime");
-  if (prepTime) recipe.prepTime = prepTime;
-  const cookTime = firstProp("cookTime");
-  if (cookTime) recipe.cookTime = cookTime;
-  const totalTime = firstProp("totalTime");
-  if (totalTime) recipe.totalTime = totalTime;
-  const recipeYield = firstProp("recipeYield");
-  if (recipeYield) recipe.recipeYield = recipeYield;
-  const recipeCategory = firstProp("recipeCategory");
-  if (recipeCategory) recipe.recipeCategory = recipeCategory;
-  const recipeCuisine = firstProp("recipeCuisine");
-  if (recipeCuisine) recipe.recipeCuisine = recipeCuisine;
-  const keywords = firstProp("keywords");
-  if (keywords) recipe.keywords = keywords;
-
-  if (ingredients.length > 0) recipe.recipeIngredient = ingredients;
-  if (instructions.length > 0) recipe.recipeInstructions = instructions;
-
-  return recipe;
+  return buildMicrodataRecipe(props, fallbackTitle(doc), sourceUrl);
 }
