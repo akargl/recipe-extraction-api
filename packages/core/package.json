@@ -21,15 +21,15 @@
     "test": "vitest run --passWithNoTests"
   },
   "dependencies": {
-    "@ai-sdk/anthropic": "^4.0.114",
-    "@ai-sdk/openai-compatible": "^3.0.99",
-    "ai": "^7.1.0",
-    "hono": "^4.7.6",
-    "hono-openapi": "^1.6.0",
-    "zod": "^3.25.76"
+    "@ai-sdk/anthropic": "^4.0.127",
+    "@ai-sdk/openai-compatible": "^3.0.111",
+    "ai": "^7.1.18",
+    "hono": "^5.0.5",
+    "hono-openapi": "^1.7.0",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
-    "typescript": "^5.8.2",
-    "vitest": "^3.1.1"
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
   }
 }

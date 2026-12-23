@@ -303,6 +303,28 @@
       }
     },
     "schemas": {
+      "ApiErrorCode": {
+        "type": "string",
+        "enum": [
+          "INVALID_REQUEST",
+          "INVALID_URL",
+          "UNAUTHORIZED",
+          "FETCH_FAILED",
+          "FETCH_BLOCKED",
+          "NO_RECIPE_FOUND",
+          "TRANSCRIPTION_FAILED",
+          "VIDEO_EXTRACTION_FAILED",
+          "LLM_ERROR",
+          "QUEUE_FULL",
+          "SERVICE_UNAVAILABLE",
+          "JOB_NOT_FOUND",
+          "JOB_NOT_CANCELLABLE",
+          "CONFIGURATION_ERROR",
+          "INTERNAL_ERROR",
+          "NOT_FOUND"
+        ],
+        "description": "Machine-readable HTTP API error code (including `NOT_FOUND` for unmatched routes)."
+      },
       "ErrorDetail": {
         "type": "object",
         "properties": {
@@ -326,28 +348,6 @@
         ],
         "additionalProperties": false
       },
-      "ApiErrorCode": {
-        "description": "Machine-readable HTTP API error code (including `NOT_FOUND` for unmatched routes).",
-        "type": "string",
-        "enum": [
-          "INVALID_REQUEST",
-          "INVALID_URL",
-          "UNAUTHORIZED",
-          "FETCH_FAILED",
-          "FETCH_BLOCKED",
-          "NO_RECIPE_FOUND",
-          "TRANSCRIPTION_FAILED",
-          "VIDEO_EXTRACTION_FAILED",
-          "LLM_ERROR",
-          "QUEUE_FULL",
-          "SERVICE_UNAVAILABLE",
-          "JOB_NOT_FOUND",
-          "JOB_NOT_CANCELLABLE",
-          "CONFIGURATION_ERROR",
-          "INTERNAL_ERROR",
-          "NOT_FOUND"
-        ]
-      },
       "ErrorResponse": {
         "type": "object",
         "properties": {
@@ -360,14 +360,62 @@
         ],
         "additionalProperties": false
       },
+      "LaneCounts": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "webpage": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "video": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "text",
+          "webpage",
+          "video"
+        ],
+        "additionalProperties": false
+      },
+      "LaneLimits": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "webpage": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "video": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          }
+        },
+        "additionalProperties": false,
+        "description": "Optional per-lane queue size caps."
+      },
       "QueueStats": {
         "type": "object",
         "properties": {
           "backend": {
+            "type": "string",
             "examples": [
               "sqlite"
-            ],
-            "type": "string"
+            ]
           },
           "concurrency": {
             "$ref": "#/components/schemas/LaneCounts"
@@ -408,54 +456,6 @@
         ],
         "additionalProperties": false
       },
-      "LaneCounts": {
-        "type": "object",
-        "properties": {
-          "text": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-          },
-          "webpage": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-          },
-          "video": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-          }
-        },
-        "required": [
-          "text",
-          "webpage",
-          "video"
-        ],
-        "additionalProperties": false
-      },
-      "LaneLimits": {
-        "description": "Optional per-lane queue size caps.",
-        "type": "object",
-        "properties": {
-          "text": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 9007199254740991
-          },
-          "webpage": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 9007199254740991
-          },
-          "video": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 9007199254740991
-          }
-        },
-        "additionalProperties": false
-      },
       "HealthResponse": {
         "type": "object",
         "properties": {
@@ -467,18 +467,18 @@
             "type": "object",
             "properties": {
               "provider": {
+                "type": "string",
                 "examples": [
                   "ollama",
                   "openai",
                   "anthropic"
-                ],
-                "type": "string"
+                ]
               },
               "model": {
+                "type": "string",
                 "examples": [
                   "qwen3.5:latest"
-                ],
-                "type": "string"
+                ]
               }
             },
             "required": [
@@ -491,11 +491,11 @@
             "type": "object",
             "properties": {
               "provider": {
+                "type": "string",
                 "examples": [
                   "ytdlp",
                   "importly"
-                ],
-                "type": "string"
+                ]
               }
             },
             "required": [
@@ -507,12 +507,12 @@
             "type": "object",
             "properties": {
               "provider": {
+                "type": "string",
                 "examples": [
                   "whisper-cli",
                   "openai-whisper",
                   "importly"
-                ],
-                "type": "string"
+                ]
               }
             },
             "required": [
@@ -527,11 +527,11 @@
                 "type": "boolean"
               },
               "backend": {
+                "type": "string",
                 "examples": [
                   "sqlite",
                   "none"
-                ],
-                "type": "string"
+                ]
               }
             },
             "required": [
@@ -564,32 +564,167 @@
         ],
         "additionalProperties": false
       },
-      "ExtractionResult": {
+      "SchemaPersonOrOrg": {
         "type": "object",
         "properties": {
-          "recipe": {
-            "$ref": "#/components/schemas/SchemaOrgRecipe"
+          "@type": {
+            "type": "string",
+            "enum": [
+              "Person",
+              "Organization"
+            ]
           },
-          "method": {
-            "$ref": "#/components/schemas/ExtractionMethod"
+          "name": {
+            "type": "string"
           },
-          "sourceUrl": {
-            "description": "Canonicalized source URL (present for URL extractions).",
+          "url": {
             "type": "string",
             "format": "uri"
-          },
-          "cacheStatus": {
-            "$ref": "#/components/schemas/CacheStatus"
           }
         },
         "required": [
-          "recipe",
-          "method"
+          "@type",
+          "name"
         ],
-        "additionalProperties": false
+        "additionalProperties": {}
+      },
+      "SchemaHowToStep": {
+        "type": "object",
+        "properties": {
+          "@type": {
+            "type": "string",
+            "const": "HowToStep"
+          },
+          "text": {
+            "type": "string",
+            "description": "Preparation step instruction text."
+          },
+          "name": {
+            "type": "string",
+            "description": "Optional short step title."
+          },
+          "url": {
+            "type": "string",
+            "format": "uri"
+          },
+          "image": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {}
+              },
+              {
+                "type": "array",
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string"
+                      },
+                      "additionalProperties": {}
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        "required": [
+          "@type"
+        ],
+        "additionalProperties": {}
+      },
+      "SchemaHowToSection": {
+        "type": "object",
+        "properties": {
+          "@type": {
+            "type": "string",
+            "const": "HowToSection"
+          },
+          "name": {
+            "type": "string",
+            "description": "Section heading (e.g. 'For the crust')."
+          },
+          "itemListElement": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/SchemaHowToStep"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            }
+          }
+        },
+        "required": [
+          "@type",
+          "itemListElement"
+        ],
+        "additionalProperties": {}
+      },
+      "SchemaNutritionInformation": {
+        "type": "object",
+        "properties": {
+          "@type": {
+            "type": "string",
+            "const": "NutritionInformation"
+          },
+          "calories": {
+            "type": "string"
+          },
+          "carbohydrateContent": {
+            "type": "string"
+          },
+          "cholesterolContent": {
+            "type": "string"
+          },
+          "fatContent": {
+            "type": "string"
+          },
+          "fiberContent": {
+            "type": "string"
+          },
+          "proteinContent": {
+            "type": "string"
+          },
+          "saturatedFatContent": {
+            "type": "string"
+          },
+          "servingSize": {
+            "type": "string"
+          },
+          "sodiumContent": {
+            "type": "string"
+          },
+          "sugarContent": {
+            "type": "string"
+          },
+          "transFatContent": {
+            "type": "string"
+          },
+          "unsaturatedFatContent": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "@type"
+        ],
+        "additionalProperties": {}
       },
       "SchemaOrgRecipe": {
-        "description": "Schema.org Recipe JSON-LD object (`https://schema.org/Recipe`). May include additional Schema.org properties when returned directly from existing website JSON-LD.",
         "type": "object",
         "properties": {
           "@context": {
@@ -601,8 +736,8 @@
             "const": "Recipe"
           },
           "name": {
-            "description": "Recipe title.",
-            "type": "string"
+            "type": "string",
+            "description": "Recipe title."
           },
           "description": {
             "type": "string"
@@ -683,16 +818,16 @@
             "type": "string"
           },
           "prepTime": {
-            "description": "ISO 8601 duration (e.g. `PT15M`).",
-            "type": "string"
+            "type": "string",
+            "description": "ISO 8601 duration (e.g. `PT15M`)."
           },
           "cookTime": {
-            "description": "ISO 8601 duration (e.g. `PT45M`).",
-            "type": "string"
+            "type": "string",
+            "description": "ISO 8601 duration (e.g. `PT45M`)."
           },
           "totalTime": {
-            "description": "ISO 8601 duration (e.g. `PT1H`).",
-            "type": "string"
+            "type": "string",
+            "description": "ISO 8601 duration (e.g. `PT1H`)."
           },
           "recipeYield": {
             "anyOf": [
@@ -705,13 +840,9 @@
               {
                 "type": "array",
                 "items": {
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "number"
-                    }
+                  "type": [
+                    "string",
+                    "number"
                   ]
                 }
               }
@@ -757,11 +888,11 @@
             ]
           },
           "recipeIngredient": {
-            "description": "Ordered ingredient strings. Named ingredient groups produced by LLM extraction are prefixed with `# ` (e.g. `# For the sauce`).",
             "type": "array",
             "items": {
               "type": "string"
-            }
+            },
+            "description": "Ordered ingredient strings. Named ingredient groups produced by LLM extraction are prefixed with `# ` (e.g. `# For the sauce`)."
           },
           "recipeInstructions": {
             "anyOf": [
@@ -813,170 +944,10 @@
           "@type",
           "name"
         ],
-        "additionalProperties": {}
-      },
-      "SchemaPersonOrOrg": {
-        "type": "object",
-        "properties": {
-          "@type": {
-            "type": "string",
-            "enum": [
-              "Person",
-              "Organization"
-            ]
-          },
-          "name": {
-            "type": "string"
-          },
-          "url": {
-            "type": "string",
-            "format": "uri"
-          }
-        },
-        "required": [
-          "@type",
-          "name"
-        ],
-        "additionalProperties": {}
-      },
-      "SchemaHowToStep": {
-        "type": "object",
-        "properties": {
-          "@type": {
-            "type": "string",
-            "const": "HowToStep"
-          },
-          "text": {
-            "description": "Preparation step instruction text.",
-            "type": "string"
-          },
-          "name": {
-            "description": "Optional short step title.",
-            "type": "string"
-          },
-          "url": {
-            "type": "string",
-            "format": "uri"
-          },
-          "image": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "object",
-                "propertyNames": {
-                  "type": "string"
-                },
-                "additionalProperties": {}
-              },
-              {
-                "type": "array",
-                "items": {
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "object",
-                      "propertyNames": {
-                        "type": "string"
-                      },
-                      "additionalProperties": {}
-                    }
-                  ]
-                }
-              }
-            ]
-          }
-        },
-        "required": [
-          "@type"
-        ],
-        "additionalProperties": {}
-      },
-      "SchemaHowToSection": {
-        "type": "object",
-        "properties": {
-          "@type": {
-            "type": "string",
-            "const": "HowToSection"
-          },
-          "name": {
-            "description": "Section heading (e.g. 'For the crust').",
-            "type": "string"
-          },
-          "itemListElement": {
-            "type": "array",
-            "items": {
-              "anyOf": [
-                {
-                  "$ref": "#/components/schemas/SchemaHowToStep"
-                },
-                {
-                  "type": "string"
-                }
-              ]
-            }
-          }
-        },
-        "required": [
-          "@type",
-          "itemListElement"
-        ],
-        "additionalProperties": {}
-      },
-      "SchemaNutritionInformation": {
-        "type": "object",
-        "properties": {
-          "@type": {
-            "type": "string",
-            "const": "NutritionInformation"
-          },
-          "calories": {
-            "type": "string"
-          },
-          "carbohydrateContent": {
-            "type": "string"
-          },
-          "cholesterolContent": {
-            "type": "string"
-          },
-          "fatContent": {
-            "type": "string"
-          },
-          "fiberContent": {
-            "type": "string"
-          },
-          "proteinContent": {
-            "type": "string"
-          },
-          "saturatedFatContent": {
-            "type": "string"
-          },
-          "servingSize": {
-            "type": "string"
-          },
-          "sodiumContent": {
-            "type": "string"
-          },
-          "sugarContent": {
-            "type": "string"
-          },
-          "transFatContent": {
-            "type": "string"
-          },
-          "unsaturatedFatContent": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "@type"
-        ],
-        "additionalProperties": {}
+        "additionalProperties": {},
+        "description": "Schema.org Recipe JSON-LD object (`https://schema.org/Recipe`). May include additional Schema.org properties when returned directly from existing website JSON-LD."
       },
       "ExtractionMethod": {
-        "description": "Pipeline strategy that produced the extracted recipe.",
         "type": "string",
         "enum": [
           "json-ld",
@@ -986,19 +957,43 @@
           "video-description-llm",
           "video-subtitles-llm",
           "video-audio-llm"
-        ]
+        ],
+        "description": "Pipeline strategy that produced the extracted recipe."
       },
       "CacheStatus": {
-        "description": "Cache status for a URL extraction result.",
         "type": "string",
         "enum": [
           "hit",
           "miss",
           "bypass"
-        ]
+        ],
+        "description": "Cache status for a URL extraction result."
+      },
+      "ExtractionResult": {
+        "type": "object",
+        "properties": {
+          "recipe": {
+            "$ref": "#/components/schemas/SchemaOrgRecipe"
+          },
+          "method": {
+            "$ref": "#/components/schemas/ExtractionMethod"
+          },
+          "sourceUrl": {
+            "type": "string",
+            "format": "uri",
+            "description": "Canonicalized source URL (present for URL extractions)."
+          },
+          "cacheStatus": {
+            "$ref": "#/components/schemas/CacheStatus"
+          }
+        },
+        "required": [
+          "recipe",
+          "method"
+        ],
+        "additionalProperties": false
       },
       "CachedExtractionResponse": {
-        "description": "Immediate synchronous response returned on a URL cache hit.",
         "type": "object",
         "properties": {
           "status": {
@@ -1010,9 +1005,9 @@
             "const": "completed"
           },
           "sourceUrl": {
-            "description": "Canonicalized source URL of the cached recipe.",
             "type": "string",
-            "format": "uri"
+            "format": "uri",
+            "description": "Canonicalized source URL of the cached recipe."
           },
           "result": {
             "$ref": "#/components/schemas/ExtractionResult"
@@ -1023,19 +1018,19 @@
           "stage",
           "result"
         ],
-        "additionalProperties": false
+        "additionalProperties": false,
+        "description": "Immediate synchronous response returned on a URL cache hit."
       },
       "JobLane": {
-        "description": "Worker lane governing concurrency and queue limits for the job.",
         "type": "string",
         "enum": [
           "text",
           "webpage",
           "video"
-        ]
+        ],
+        "description": "Worker lane governing concurrency and queue limits for the job."
       },
       "JobStatus": {
-        "description": "Lifecycle status of an extraction job.",
         "type": "string",
         "enum": [
           "queued",
@@ -1043,10 +1038,10 @@
           "completed",
           "failed",
           "cancelled"
-        ]
+        ],
+        "description": "Lifecycle status of an extraction job."
       },
       "JobStage": {
-        "description": "Fine-grained pipeline execution stage of an extraction job.",
         "type": "string",
         "enum": [
           "queued",
@@ -1059,45 +1054,10 @@
           "completed",
           "failed",
           "cancelled"
-        ]
-      },
-      "JobError": {
-        "description": "Structured error attached to a failed extraction job.",
-        "type": "object",
-        "properties": {
-          "code": {
-            "$ref": "#/components/schemas/ErrorCode"
-          },
-          "message": {
-            "type": "string"
-          },
-          "status": {
-            "description": "Semantic HTTP status code corresponding to the failure.",
-            "examples": [
-              422,
-              502
-            ],
-            "type": "integer",
-            "minimum": 400,
-            "maximum": 599
-          },
-          "details": {
-            "type": "object",
-            "propertyNames": {
-              "type": "string"
-            },
-            "additionalProperties": {}
-          }
-        },
-        "required": [
-          "code",
-          "message",
-          "status"
         ],
-        "additionalProperties": false
+        "description": "Fine-grained pipeline execution stage of an extraction job."
       },
       "ErrorCode": {
-        "description": "Machine-readable application error code.",
         "type": "string",
         "enum": [
           "INVALID_REQUEST",
@@ -1115,18 +1075,53 @@
           "JOB_NOT_CANCELLABLE",
           "CONFIGURATION_ERROR",
           "INTERNAL_ERROR"
-        ]
+        ],
+        "description": "Machine-readable application error code."
+      },
+      "JobError": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/ErrorCode"
+          },
+          "message": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer",
+            "minimum": 400,
+            "maximum": 599,
+            "description": "Semantic HTTP status code corresponding to the failure.",
+            "examples": [
+              422,
+              502
+            ]
+          },
+          "details": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "status"
+        ],
+        "additionalProperties": false,
+        "description": "Structured error attached to a failed extraction job."
       },
       "JobSnapshot": {
-        "description": "Public representation of an asynchronous extraction job.",
         "type": "object",
         "properties": {
           "id": {
+            "type": "string",
             "description": "Unique job identifier.",
             "examples": [
               "job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b"
-            ],
-            "type": "string"
+            ]
           },
           "lane": {
             "$ref": "#/components/schemas/JobLane"
@@ -1138,39 +1133,39 @@
             "$ref": "#/components/schemas/JobStage"
           },
           "stageDetail": {
-            "description": "Optional human-readable detail for the current pipeline stage.",
-            "type": "string"
+            "type": "string",
+            "description": "Optional human-readable detail for the current pipeline stage."
           },
           "queuePosition": {
-            "description": "1-based FIFO position within the job's lane while status is `queued`.",
             "type": "integer",
             "minimum": 1,
-            "maximum": 9007199254740991
+            "maximum": 9007199254740991,
+            "description": "1-based FIFO position within the job's lane while status is `queued`."
           },
           "sourceUrl": {
-            "description": "Normalized source URL for URL jobs; updates to the resolved canonical URL upon completion.",
             "type": "string",
-            "format": "uri"
+            "format": "uri",
+            "description": "Normalized source URL for URL jobs; updates to the resolved canonical URL upon completion."
           },
           "createdAt": {
             "type": "string",
             "format": "date-time",
-            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
           },
           "updatedAt": {
             "type": "string",
             "format": "date-time",
-            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
           },
           "startedAt": {
             "type": "string",
             "format": "date-time",
-            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
           },
           "completedAt": {
             "type": "string",
             "format": "date-time",
-            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
           },
           "result": {
             "$ref": "#/components/schemas/ExtractionResult"
@@ -1179,18 +1174,18 @@
             "$ref": "#/components/schemas/JobError"
           },
           "statusUrl": {
+            "type": "string",
             "description": "Relative URL for polling this job.",
             "examples": [
               "/jobs/job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b"
-            ],
-            "type": "string"
+            ]
           },
           "eventsUrl": {
+            "type": "string",
             "description": "Relative URL for streaming SSE updates for this job.",
             "examples": [
               "/jobs/job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b/events"
-            ],
-            "type": "string"
+            ]
           }
         },
         "required": [
@@ -1203,34 +1198,35 @@
           "statusUrl",
           "eventsUrl"
         ],
-        "additionalProperties": false
+        "additionalProperties": false,
+        "description": "Public representation of an asynchronous extraction job."
       },
       "ExtractUrlRequest": {
         "type": "object",
         "properties": {
           "url": {
+            "type": "string",
+            "minLength": 1,
             "format": "uri",
             "description": "Public HTTP(S) URL of a recipe webpage, Instagram post/reel, or YouTube video.",
             "examples": [
               "https://example.com/recipes/classic-pancakes"
-            ],
-            "type": "string",
-            "minLength": 1
+            ]
           },
           "language": {
+            "type": "string",
+            "pattern": "^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})?$|^auto$",
             "description": "Optional BCP-47 / ISO language hint (or `auto`) used for subtitle selection and audio transcription on video URLs.",
             "examples": [
               "en",
               "de",
               "en-US",
               "auto"
-            ],
-            "type": "string",
-            "pattern": "^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})?$|^auto$"
+            ]
           },
           "skipCache": {
-            "description": "When `true`, bypasses the persistent URL cache and forces fresh extraction (updating the cached entry on success).",
-            "type": "boolean"
+            "type": "boolean",
+            "description": "When `true`, bypasses the persistent URL cache and forces fresh extraction (updating the cached entry on success)."
           }
         },
         "required": [
@@ -1242,13 +1238,13 @@
         "type": "object",
         "properties": {
           "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100000,
             "description": "Plain text containing a recipe to structure into Schema.org Recipe JSON-LD.",
             "examples": [
               "200g flour, 2 eggs, 250ml milk, pinch of salt. Whisk together and fry in butter."
-            ],
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 100000
+            ]
           }
         },
         "required": [

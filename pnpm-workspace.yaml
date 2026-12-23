@@ -5,3 +5,13 @@ packages:
 allowBuilds:
   esbuild: true
   workerd: true
+
+# Cheerio 1.2 still requests older parser versions with security advisories.
+overrides:
+  parse5: 8.1.1
+  css-what: 8.1.0
+  domutils: 4.1.2
+
+# Restore the isTag re-export required by cheerio-select 2 and css-select 5.
+patchedDependencies:
+  domutils@4.1.2: patches/domutils@4.1.2.patch
