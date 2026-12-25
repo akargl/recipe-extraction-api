@@ -59,7 +59,29 @@ export interface WorkflowRuntimeDeps {
   fetchAndParseWebpage?: (url: URL) => Promise<ParsedWebpageResult>;
 }
 
-type StepOutcome<T> = { ok: true; data: T } | { ok: false; error: JobError };
+class JobCancelledError extends Error {
+  constructor() {
+    super("Job was cancelled.");
+    this.name = "JobCancelledError";
+  }
+}
+
+type StepOutcome<T> =
+  | { ok: true; data: T }
+  | { ok: false; cancelled: true }
+  | { ok: false; cancelled?: false; error: JobError };
+
+async function assertStageUpdated(
+  jobStore: D1JobStore,
+  jobId: string,
+  stage: Parameters<D1JobStore["updateStage"]>[1],
+  detail?: string,
+): Promise<void> {
+  const updated = await jobStore.updateStage(jobId, stage, detail);
+  if (!updated) {
+    throw new JobCancelledError();
+  }
+}
 
 function isRetryableNetworkOrUpstreamError(err: unknown): boolean {
   if (err instanceof AppError) {
@@ -125,6 +147,9 @@ async function runGuardedStep<T>(
       try {
         return { ok: true, data: await fn() };
       } catch (err) {
+        if (err instanceof JobCancelledError) {
+          return { ok: false, cancelled: true };
+        }
         if (isRetryableNetworkOrUpstreamError(err)) {
           // Encode structured JobError into the Error message so Cloudflare Workflows'
           // RPC serialization preserves code/status/message if retries are exhausted.
@@ -333,7 +358,8 @@ export async function runExtractionWorkflow(
       }
 
       const llmOutcome = await runGuardedStep(step, "extract-text-llm", async () => {
-        await deps.jobStore.updateStage(
+        await assertStageUpdated(
+          deps.jobStore,
           jobId,
           "extracting_recipe",
           "Extracting recipe from plain text",
@@ -356,14 +382,18 @@ export async function runExtractionWorkflow(
       });
 
       if (!llmOutcome.ok) {
-        return failAndReturn(llmOutcome.error);
+        return llmOutcome.cancelled ? { status: "cancelled" } : failAndReturn(llmOutcome.error);
       }
 
-      await step.do("complete-text-job", async () => {
-        await deps.jobStore.complete(jobId, llmOutcome.data);
+      const completed = await step.do("complete-text-job", async () => {
+        const updated = await deps.jobStore.complete(jobId, llmOutcome.data);
+        if (!updated) {
+          const existing = await deps.jobStore.getById(jobId);
+          return existing?.status === "completed";
+        }
         return true;
       });
-      return { status: "completed" };
+      return { status: completed ? "completed" : "cancelled" };
     }
 
     const parsedUrl = parseHttpUrl(input.url);
@@ -401,7 +431,7 @@ export async function runExtractionWorkflow(
     // -------------------------------------------------------------------------
     if (lane === "webpage") {
       const fetchParse = await runGuardedStep(step, "fetch-and-parse-webpage", async () => {
-        await deps.jobStore.updateStage(jobId, "fetching_page", "Fetching webpage content");
+        await assertStageUpdated(deps.jobStore, jobId, "fetching_page", "Fetching webpage content");
         if (deps.fetchAndParseWebpage) {
           return deps.fetchAndParseWebpage(parsedUrl);
         }
@@ -411,7 +441,7 @@ export async function runExtractionWorkflow(
       });
 
       if (!fetchParse.ok) {
-        return failAndReturn(fetchParse.error);
+        return fetchParse.cancelled ? { status: "cancelled" } : failAndReturn(fetchParse.error);
       }
 
       if (fetchParse.data.kind === "structured") {
@@ -422,7 +452,8 @@ export async function runExtractionWorkflow(
 
       // Structured schema missed -> isolate LLM extraction in its own 10ms CPU step.
       const llmOutcome = await runGuardedStep(step, "extract-webpage-llm", async () => {
-        await deps.jobStore.updateStage(
+        await assertStageUpdated(
+          deps.jobStore,
           jobId,
           "extracting_recipe",
           "Extracting recipe from webpage text",
@@ -447,7 +478,7 @@ export async function runExtractionWorkflow(
       });
 
       if (!llmOutcome.ok) {
-        return failAndReturn(llmOutcome.error);
+        return llmOutcome.cancelled ? { status: "cancelled" } : failAndReturn(llmOutcome.error);
       }
 
       return await finalizeUrlResult(llmOutcome.data);
@@ -482,7 +513,7 @@ export async function runExtractionWorkflow(
       step,
       "importly-submit-metadata",
       async () => {
-        await deps.jobStore.updateStage(jobId, "fetching_metadata", "Fetching video metadata");
+        await assertStageUpdated(deps.jobStore, jobId, "fetching_metadata", "Fetching video metadata");
         const webhookUrl = await buildWebhook("importly-metadata");
         return importly.submitMetadataJob(parsedUrl, {
           ...(webhookUrl !== undefined ? { webhookUrl } : {}),
@@ -492,7 +523,7 @@ export async function runExtractionWorkflow(
     );
 
     if (!submitMeta.ok) {
-      return await failAndReturn(submitMeta.error);
+      return submitMeta.cancelled ? { status: "cancelled" } : await failAndReturn(submitMeta.error);
     }
 
     const metaOutcome = await awaitImportlyOperation<VideoMetadata>({
@@ -506,7 +537,7 @@ export async function runExtractionWorkflow(
     });
 
     if (!metaOutcome.ok) {
-      return failAndReturn(metaOutcome.error);
+      return metaOutcome.cancelled ? { status: "cancelled" } : failAndReturn(metaOutcome.error);
     }
 
     const metadata = metaOutcome.data;
@@ -517,7 +548,8 @@ export async function runExtractionWorkflow(
     // Step 2: Description-first LLM check (avoids Importly transcription cost if complete!)
     if (metadata.description && metadata.description.trim().length >= MIN_USEFUL_TEXT_CHARS) {
       const descOutcome = await runGuardedStep(step, "extract-video-description-llm", async () => {
-        await deps.jobStore.updateStage(
+        await assertStageUpdated(
+          deps.jobStore,
           jobId,
           "extracting_recipe",
           "Extracting recipe from video description",
@@ -530,7 +562,7 @@ export async function runExtractionWorkflow(
       });
 
       if (!descOutcome.ok) {
-        return failAndReturn(descOutcome.error);
+        return descOutcome.cancelled ? { status: "cancelled" } : failAndReturn(descOutcome.error);
       }
 
       if (descOutcome.data.hasRecipe && descOutcome.data.recipe) {
@@ -556,13 +588,15 @@ export async function runExtractionWorkflow(
         async () => {
           const effectiveMode = importly.resolveTranscribeMode(requestedMode);
           if (effectiveMode === "captions") {
-            await deps.jobStore.updateStage(
+            await assertStageUpdated(
+              deps.jobStore,
               jobId,
               "downloading_subtitles",
               "Fetching platform captions via Importly",
             );
           } else if (effectiveMode !== undefined) {
-            await deps.jobStore.updateStage(
+            await assertStageUpdated(
+              deps.jobStore,
               jobId,
               "transcribing_audio",
               "Fetching video transcript via Importly",
@@ -609,7 +643,8 @@ export async function runExtractionWorkflow(
 
       return runGuardedStep(step, stepName, async () => {
         const isSubtitles = transcript.source === "subtitles";
-        await deps.jobStore.updateStage(
+        await assertStageUpdated(
+          deps.jobStore,
           jobId,
           "extracting_recipe",
           isSubtitles
@@ -641,6 +676,9 @@ export async function runExtractionWorkflow(
     );
 
     if (!firstTranscriptOutcome.ok) {
+      if (firstTranscriptOutcome.cancelled) {
+        return { status: "cancelled" };
+      }
       if (partialDescriptionRecipe) {
         return await finalizeUrlResult({
           recipe: partialDescriptionRecipe,
@@ -657,6 +695,9 @@ export async function runExtractionWorkflow(
         "extract-video-transcript-auto-llm",
       );
       if (!extracted.ok) {
+        if (extracted.cancelled) {
+          return { status: "cancelled" };
+        }
         if (partialDescriptionRecipe) {
           return await finalizeUrlResult({
             recipe: partialDescriptionRecipe,
@@ -678,6 +719,9 @@ export async function runExtractionWorkflow(
           "importly-transcribe-audio",
         );
         if (!audioOutcome.ok) {
+          if (audioOutcome.cancelled) {
+            return { status: "cancelled" };
+          }
           if (partialDescriptionRecipe) {
             return await finalizeUrlResult({
               recipe: partialDescriptionRecipe,
@@ -693,6 +737,9 @@ export async function runExtractionWorkflow(
             "extract-video-transcript-audio-llm",
           );
           if (!audioExtracted.ok) {
+            if (audioExtracted.cancelled) {
+              return { status: "cancelled" };
+            }
             if (partialDescriptionRecipe) {
               return await finalizeUrlResult({
                 recipe: partialDescriptionRecipe,

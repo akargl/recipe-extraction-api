@@ -1,8 +1,12 @@
-import { readdir, readFile } from "node:fs/promises";
+import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { AppError, type VideoMetadata } from "@recipe-extraction/core";
 import { runCommand } from "../utils/exec.js";
 import { parseSubtitleContent } from "./subtitles.js";
+
+const SAFE_SUBTITLE_LANG_PATTERN = /^[a-zA-Z0-9._-]{1,32}$/;
+const MAX_SUBTITLE_FILE_BYTES = 5 * 1024 * 1024;
+const DEFAULT_YTDLP_MAX_FILESIZE = "100M";
 
 export type { VideoMetadata };
 
@@ -21,6 +25,7 @@ export interface MediaDownloader {
 export interface YtDlpConfig {
   binaryPath: string;
   timeoutMs: number;
+  maxFileSize?: string;
   cookiesFile?: string;
   cookiesFromBrowser?: string;
 }
@@ -34,6 +39,7 @@ interface RawYtDlpJson {
   webpage_url?: unknown;
   language?: unknown;
   duration?: unknown;
+  is_live?: unknown;
   subtitles?: Record<string, unknown>;
   automatic_captions?: Record<string, unknown>;
 }
@@ -76,7 +82,14 @@ export class YtDlpDownloader implements MediaDownloader {
   constructor(private readonly config: YtDlpConfig) {}
 
   private baseArgs(): string[] {
-    const args = ["--no-warnings", "--no-playlist"];
+    const args = [
+      "--ignore-config",
+      "--no-plugin-dirs",
+      "--no-warnings",
+      "--no-playlist",
+      "--ies",
+      "default,-generic",
+    ];
     if (this.config.cookiesFile) {
       args.push("--cookies", this.config.cookiesFile);
     } else if (this.config.cookiesFromBrowser) {
@@ -88,7 +101,7 @@ export class YtDlpDownloader implements MediaDownloader {
   async fetchMetadata(url: string, signal?: AbortSignal): Promise<VideoMetadata> {
     const result = await runCommand(
       this.config.binaryPath,
-      [...this.baseArgs(), "--dump-single-json", "--skip-download", url],
+      [...this.baseArgs(), "--dump-single-json", "--skip-download", "--", url],
       {
         timeoutMs: this.config.timeoutMs,
         ...(signal !== undefined ? { signal } : {}),
@@ -131,7 +144,12 @@ export class YtDlpDownloader implements MediaDownloader {
     if (thumbnail !== undefined) metadata.thumbnail = thumbnail;
     if (webpageUrl !== undefined) metadata.webpageUrl = webpageUrl;
     if (language !== undefined) metadata.language = language;
-    if (typeof raw.duration === "number") metadata.duration = raw.duration;
+    if (typeof raw.duration === "number" && Number.isFinite(raw.duration)) {
+      metadata.duration = raw.duration;
+    }
+    if (raw.is_live === true) {
+      metadata.isLive = true;
+    }
 
     return metadata;
   }
@@ -153,7 +171,7 @@ export class YtDlpDownloader implements MediaDownloader {
       : selectSubtitleTrack(metadata.automaticCaptions ?? [], preferredLanguage, metadata.language);
 
     const chosenLang = manualLang ?? autoLang;
-    if (!chosenLang) return undefined;
+    if (!chosenLang || !SAFE_SUBTITLE_LANG_PATTERN.test(chosenLang)) return undefined;
 
     const subFlag = manualLang ? "--write-subs" : "--write-auto-subs";
     const result = await runCommand(
@@ -168,6 +186,7 @@ export class YtDlpDownloader implements MediaDownloader {
         "json3/vtt/srt/best",
         "-o",
         join(workDir, "sub.%(ext)s"),
+        "--",
         url,
       ],
       {
@@ -188,20 +207,29 @@ export class YtDlpDownloader implements MediaDownloader {
 
     if (!subFile) return undefined;
 
-    const content = await readFile(join(workDir, subFile), "utf8");
+    const subPath = join(workDir, subFile);
+    const subStat = await stat(subPath);
+    if (subStat.size > MAX_SUBTITLE_FILE_BYTES) {
+      return undefined;
+    }
+
+    const content = await readFile(subPath, "utf8");
     const parsed = parseSubtitleContent(subFile, content);
     return parsed.length > 0 ? parsed : undefined;
   }
 
   async downloadAudio(url: string, workDir: string, signal?: AbortSignal): Promise<string> {
+    const maxFileSize = this.config.maxFileSize ?? DEFAULT_YTDLP_MAX_FILESIZE;
     const result = await runCommand(
       this.config.binaryPath,
       [
         ...this.baseArgs(),
         "-f",
         "bestaudio/best",
+        ...(maxFileSize ? ["--max-filesize", maxFileSize] : []),
         "-o",
         join(workDir, "media.%(ext)s"),
+        "--",
         url,
       ],
       {

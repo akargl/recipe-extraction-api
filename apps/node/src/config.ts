@@ -54,6 +54,11 @@ const envSchema = z.object({
   YTDLP_PATH: z.string().min(1).default("yt-dlp"),
   FFMPEG_PATH: z.string().min(1).default("ffmpeg"),
   YTDLP_TIMEOUT_MS: z.coerce.number().int().positive().default(90_000),
+  YTDLP_MAX_DURATION_SECONDS: z.coerce.number().int().min(0).max(86_400).default(1_800),
+  YTDLP_MAX_FILESIZE: z
+    .string()
+    .regex(/^\d+(?:\.\d+)?[KMG]?$/i, "YTDLP_MAX_FILESIZE must be a size like 50M or 100M.")
+    .default("100M"),
   YTDLP_COOKIES_FILE: z.string().optional(),
   YTDLP_COOKIES_FROM_BROWSER: z.string().optional(),
 
@@ -176,6 +181,8 @@ export interface AppConfig {
     ytdlpPath: string;
     ffmpegPath: string;
     ytdlpTimeoutMs: number;
+    ytdlpMaxDurationSeconds: number;
+    ytdlpMaxFileSize: string;
     cookiesFile?: string;
     cookiesFromBrowser?: string;
   };
@@ -309,6 +316,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       ytdlpPath: data.YTDLP_PATH,
       ffmpegPath: data.FFMPEG_PATH,
       ytdlpTimeoutMs: data.YTDLP_TIMEOUT_MS,
+      ytdlpMaxDurationSeconds: data.YTDLP_MAX_DURATION_SECONDS,
+      ytdlpMaxFileSize: data.YTDLP_MAX_FILESIZE,
       ...(data.YTDLP_COOKIES_FILE !== undefined
         ? { cookiesFile: resolve(data.YTDLP_COOKIES_FILE) }
         : {}),

@@ -198,11 +198,13 @@ export class WorkflowExtractionJobQueue implements ExtractionJobQueue {
       throw err;
     }
 
-    // Best-effort persist workflow instance ID; cancel & webhook handlers already fall back to `jobId`.
-    try {
-      await this.store.setWorkflowInstanceId(jobId, instanceId);
-    } catch (err) {
-      console.warn(`Failed to persist workflowInstanceId for job "${jobId}":`, err);
+    // D1JobStore.enqueue() already initializes workflow_instance_id = jobId; only UPDATE if different.
+    if (instanceId !== jobId) {
+      try {
+        await this.store.setWorkflowInstanceId(jobId, instanceId);
+      } catch (err) {
+        console.warn(`Failed to persist workflowInstanceId for job "${jobId}":`, err);
+      }
     }
   }
 
@@ -256,6 +258,10 @@ export class WorkflowExtractionJobQueue implements ExtractionJobQueue {
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let pollCount = 0;
+    let d1QueriesUsed = initialJob.status === "queued" ? 2 : 1;
+    // Stay safely below Cloudflare Workers Free Tier's 50 D1 queries/invocation cap
+    // (leaving headroom for a change-triggered getById + getQueuePosition fetch).
+    const maxD1Queries = 45;
     let eventSeq = 0;
     let lastSignature = `${initialJob.status}:${initialJob.stage}:${initialJob.stageDetail ?? ""}:${initialJob.updatedAt}`;
 
@@ -270,20 +276,32 @@ export class WorkflowExtractionJobQueue implements ExtractionJobQueue {
     const poll = async (): Promise<void> => {
       if (stopped) return;
       pollCount += 1;
+      d1QueriesUsed += 1;
 
       try {
-        const latest = await this.store.getById(id, options?.ownerId);
+        const statusSig = await this.store.getStatusSignature(id, options?.ownerId);
         if (stopped) return;
-        if (!latest) {
+        if (!statusSig) {
           stop();
           options?.onShutdown?.();
           return;
         }
 
-        const sig = `${latest.status}:${latest.stage}:${latest.stageDetail ?? ""}:${latest.updatedAt}`;
+        const sig = `${statusSig.status}:${statusSig.stage}:${statusSig.stageDetail ?? ""}:${statusSig.updatedAt}`;
         if (sig !== lastSignature) {
-          lastSignature = sig;
+          d1QueriesUsed += 1;
+          const latest = await this.store.getById(id, options?.ownerId);
+          if (stopped) return;
+          if (!latest) {
+            stop();
+            options?.onShutdown?.();
+            return;
+          }
+          lastSignature = `${latest.status}:${latest.stage}:${latest.stageDetail ?? ""}:${latest.updatedAt}`;
           eventSeq += 1;
+          if (latest.status === "queued") {
+            d1QueriesUsed += 1;
+          }
           const snapshot = await this.toSnapshot(latest);
           if (stopped) return;
           const type: JobEvent["type"] =
@@ -304,7 +322,7 @@ export class WorkflowExtractionJobQueue implements ExtractionJobQueue {
           }
         }
 
-        if (pollCount >= this.sseMaxPolls) {
+        if (pollCount >= this.sseMaxPolls || d1QueriesUsed + 3 > maxD1Queries) {
           // Close cleanly before approaching D1's 50-queries/invocation Free Tier cap;
           // browser EventSource will automatically reconnect with Last-Event-ID.
           stop();

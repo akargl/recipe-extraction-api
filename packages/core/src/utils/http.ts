@@ -57,13 +57,41 @@ export function looksLikeBotChallenge(
   return false;
 }
 
+function createDecoderForResponse(response: Response): TextDecoder {
+  const contentType = response.headers.get("content-type") ?? "";
+  const match = /charset\s*=\s*"?([^";\s]+)"?/i.exec(contentType);
+  const label = match?.[1]?.trim();
+  if (label && label.toLowerCase() !== "utf-8" && label.toLowerCase() !== "utf8") {
+    try {
+      return new TextDecoder(label, { fatal: false });
+    } catch {
+      // Unknown encoding label -> fall back to UTF-8.
+    }
+  }
+  return new TextDecoder("utf-8", { fatal: false });
+}
+
 export async function readBodyWithLimit(response: Response, maxBytes: number): Promise<string> {
+  const contentLengthHeader = response.headers.get("content-length");
+  if (contentLengthHeader !== null) {
+    const declaredLength = Number(contentLengthHeader.trim());
+    if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+      await response.body?.cancel().catch(() => {});
+      throw new AppError(
+        "FETCH_FAILED",
+        `Response body exceeded maximum allowed size of ${maxBytes} bytes.`,
+        502,
+      );
+    }
+  }
+
   if (!response.body) {
     return "";
   }
 
   const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
+  const decoder = createDecoderForResponse(response);
+  const parts: string[] = [];
   let total = 0;
 
   try {
@@ -79,20 +107,20 @@ export async function readBodyWithLimit(response: Response, maxBytes: number): P
           502,
         );
       }
-      chunks.push(value);
+      const decoded = decoder.decode(value, { stream: true });
+      if (decoded.length > 0) {
+        parts.push(decoded);
+      }
     }
   } finally {
     reader.releaseLock();
   }
 
-  const combined = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    combined.set(chunk, offset);
-    offset += chunk.byteLength;
+  const tail = decoder.decode();
+  if (tail.length > 0) {
+    parts.push(tail);
   }
-
-  return new TextDecoder("utf-8", { fatal: false }).decode(combined);
+  return parts.length === 1 ? parts[0]! : parts.join("");
 }
 
 /**
@@ -223,7 +251,13 @@ export async function fetchHtmlPage(
     assertValidHtmlResponse(response, finalUrl, preview);
   }
 
-  const contentType = assertValidHtmlResponse(response, finalUrl, "");
+  let contentType: string;
+  try {
+    contentType = assertValidHtmlResponse(response, finalUrl, "");
+  } catch (err) {
+    await response.body?.cancel().catch(() => {});
+    throw err;
+  }
   const body = await readBodyWithLimit(response, options.maxBytes);
   const preview = body.slice(0, 4096);
   assertValidHtmlResponse(response, finalUrl, preview);

@@ -24,9 +24,69 @@ function isRecipeType(typeValue: unknown): boolean {
   return matches(typeValue);
 }
 
-function indexIds(node: unknown, idMap: Map<string, JsonObject>): void {
+const MAX_JSONLD_DEPTH = 32;
+const MAX_RESOLVE_DEPTH = 8;
+const MAX_DEREF_NODES = 500;
+const FORBIDDEN_OBJECT_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function isSafeHttpUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (/[\u0000-\u001f\u007f]/.test(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+export function isSafeImageUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || /[\u0000-\u001f\u007f]/.test(trimmed)) {
+    return false;
+  }
+  if (trimmed.startsWith("/")) {
+    try {
+      return new URL(trimmed, "https://relative.invalid").origin === "https://relative.invalid";
+    } catch {
+      return false;
+    }
+  }
+  return isSafeHttpUrl(trimmed);
+}
+
+function sanitizeImageValue(value: unknown, depth = 0): unknown {
+  if (depth > 4) return undefined;
+  if (typeof value === "string") {
+    return isSafeImageUrl(value) ? value.trim() : undefined;
+  }
+  if (Array.isArray(value)) {
+    const cleaned = value
+      .map((item) => sanitizeImageValue(item, depth + 1))
+      .filter((item) => item !== undefined);
+    return cleaned.length > 0 ? cleaned : undefined;
+  }
+  if (isJsonObject(value)) {
+    const copy: JsonObject = { ...value };
+    if ("url" in copy) {
+      const safeUrl = sanitizeImageValue(copy.url, depth + 1);
+      if (safeUrl === undefined) return undefined;
+      copy.url = safeUrl;
+    }
+    if ("contentUrl" in copy) {
+      const safeContentUrl = sanitizeImageValue(copy.contentUrl, depth + 1);
+      if (safeContentUrl === undefined) return undefined;
+      copy.contentUrl = safeContentUrl;
+    }
+    return copy;
+  }
+  return undefined;
+}
+
+function indexIds(node: unknown, idMap: Map<string, JsonObject>, depth = 0): void {
+  if (depth > MAX_JSONLD_DEPTH) return;
   if (Array.isArray(node)) {
-    for (const item of node) indexIds(item, idMap);
+    for (const item of node) indexIds(item, idMap, depth + 1);
     return;
   }
   if (!isJsonObject(node)) return;
@@ -35,21 +95,41 @@ function indexIds(node: unknown, idMap: Map<string, JsonObject>): void {
     idMap.set(node["@id"], node);
   }
 
-  for (const value of Object.values(node)) {
-    indexIds(value, idMap);
+  for (const [key, value] of Object.entries(node)) {
+    if (FORBIDDEN_OBJECT_KEYS.has(key)) continue;
+    indexIds(value, idMap, depth + 1);
   }
+}
+
+interface ResolveBudget {
+  /** Counts nodes materialized via `@id` dereferencing (prevents DAG expansion DoS without truncating inline Recipe fields). */
+  derefNodes: number;
 }
 
 function resolveIdReferences(
   node: unknown,
   idMap: Map<string, JsonObject>,
   seen: Set<string>,
+  budget: ResolveBudget,
   depth = 0,
 ): unknown {
-  if (depth > 8) return node;
+  if (depth > MAX_JSONLD_DEPTH) return undefined;
+
+  const inDeref = seen.size > 0;
+  if (inDeref && budget.derefNodes >= MAX_DEREF_NODES) {
+    return undefined;
+  }
 
   if (Array.isArray(node)) {
-    return node.map((item) => resolveIdReferences(item, idMap, seen, depth + 1));
+    const out: unknown[] = [];
+    for (const item of node) {
+      if (inDeref && budget.derefNodes >= MAX_DEREF_NODES) break;
+      const resolvedItem = resolveIdReferences(item, idMap, seen, budget, depth + 1);
+      if (resolvedItem !== undefined) {
+        out.push(resolvedItem);
+      }
+    }
+    return out;
   }
 
   if (!isJsonObject(node)) return node;
@@ -57,27 +137,37 @@ function resolveIdReferences(
   const keys = Object.keys(node);
   if (keys.length === 1 && typeof node["@id"] === "string") {
     const id = node["@id"];
-    if (!seen.has(id)) {
+    if (!seen.has(id) && depth < MAX_RESOLVE_DEPTH && budget.derefNodes < MAX_DEREF_NODES) {
       const target = idMap.get(id);
       if (target) {
+        budget.derefNodes += 1;
         const nextSeen = new Set(seen);
         nextSeen.add(id);
-        return resolveIdReferences(target, idMap, nextSeen, depth + 1);
+        return resolveIdReferences(target, idMap, nextSeen, budget, depth + 1);
       }
     }
-    return node;
+    return { "@id": id };
   }
 
+  if (inDeref) {
+    budget.derefNodes += 1;
+  }
   const resolved: JsonObject = {};
   for (const [key, value] of Object.entries(node)) {
-    resolved[key] = resolveIdReferences(value, idMap, seen, depth + 1);
+    if (FORBIDDEN_OBJECT_KEYS.has(key)) continue;
+    if (inDeref && budget.derefNodes >= MAX_DEREF_NODES) break;
+    const resolvedVal = resolveIdReferences(value, idMap, seen, budget, depth + 1);
+    if (resolvedVal !== undefined) {
+      resolved[key] = resolvedVal;
+    }
   }
   return resolved;
 }
 
-function findRecipeNodes(node: unknown, out: JsonObject[]): void {
+function findRecipeNodes(node: unknown, out: JsonObject[], depth = 0): void {
+  if (depth > MAX_JSONLD_DEPTH) return;
   if (Array.isArray(node)) {
-    for (const item of node) findRecipeNodes(item, out);
+    for (const item of node) findRecipeNodes(item, out, depth + 1);
     return;
   }
   if (!isJsonObject(node)) return;
@@ -87,12 +177,12 @@ function findRecipeNodes(node: unknown, out: JsonObject[]): void {
   }
 
   if (Array.isArray(node["@graph"])) {
-    findRecipeNodes(node["@graph"], out);
+    findRecipeNodes(node["@graph"], out, depth + 1);
   }
 
   for (const key of ["mainEntity", "itemListElement", "about", "hasPart"]) {
     if (node[key] !== undefined) {
-      findRecipeNodes(node[key], out);
+      findRecipeNodes(node[key], out, depth + 1);
     }
   }
 }
@@ -150,7 +240,10 @@ export function extractRecipeFromJsonLdBlocks(
     if (!usable) continue;
     if (!hasUsableRecipeFields(usable)) continue;
 
-    const resolved = resolveIdReferences(usable, idMap, new Set<string>()) as JsonObject;
+    const resolved = resolveIdReferences(usable, idMap, new Set<string>(), {
+      derefNodes: 0,
+    }) as JsonObject;
+    if (!hasUsableRecipeFields(resolved)) continue;
     const name =
       typeof resolved.name === "string" && resolved.name.trim().length > 0
         ? resolved.name.trim()
@@ -165,11 +258,27 @@ export function extractRecipeFromJsonLdBlocks(
       name,
     };
 
-    if (
-      (typeof normalized.url !== "string" || normalized.url.trim().length === 0) &&
-      sourceUrl !== undefined
-    ) {
+    if (typeof normalized.url === "string") {
+      if (isSafeHttpUrl(normalized.url)) {
+        normalized.url = normalized.url.trim();
+      } else {
+        delete normalized.url;
+      }
+    } else if (normalized.url !== undefined) {
+      delete normalized.url;
+    }
+
+    if (normalized.url === undefined && sourceUrl !== undefined) {
       normalized.url = sourceUrl;
+    }
+
+    if (normalized.image !== undefined) {
+      const safeImage = sanitizeImageValue(normalized.image);
+      if (safeImage !== undefined) {
+        normalized.image = safeImage as SchemaOrgRecipe["image"];
+      } else {
+        delete normalized.image;
+      }
     }
 
     return normalized;

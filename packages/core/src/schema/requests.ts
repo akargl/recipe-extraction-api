@@ -3,6 +3,8 @@ import { extractionResultSchema } from "../extractors/types.js";
 import { queueStatsSchema } from "../jobs/types.js";
 
 export const LANGUAGE_CODE_PATTERN = /^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})?$|^auto$/;
+export const JOB_ID_PATTERN = /^[a-zA-Z0-9._-]{1,128}$/;
+export const MAX_EXTRACT_URL_LENGTH = 4_096;
 export const MAX_EXTRACT_TEXT_LENGTH = 100_000;
 
 export const extractUrlBodySchema = z
@@ -11,6 +13,7 @@ export const extractUrlBodySchema = z
       .string()
       .trim()
       .min(1, '"url" must not be empty.')
+      .max(MAX_EXTRACT_URL_LENGTH, '"url" must not exceed 4,096 characters.')
       .meta({
         format: "uri",
         description:

@@ -9,6 +9,8 @@ export interface VideoMetadata {
   webpageUrl?: string;
   language?: string;
   duration?: number;
+  /** True when the video is an active or upcoming livestream. */
+  isLive?: boolean;
   /** Uploader-provided subtitle track codes, if reported by the metadata provider. */
   subtitles?: string[];
   /** Auto-generated caption track codes, if reported by the metadata provider. */

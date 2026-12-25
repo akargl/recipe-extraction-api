@@ -117,6 +117,21 @@ function isUniqueConstraintError(err: unknown): boolean {
  * Uses a partial UNIQUE index on `(owner_id, dedupe_key) WHERE status IN ('queued', 'running')`
  * for race-safe deduplication without interactive transactions.
  */
+export interface D1JobStatusSignature {
+  status: JobStatus;
+  stage: JobStage;
+  stageDetail?: string;
+  updatedAt: number;
+}
+
+interface RawStatusSignatureRow {
+  owner_id: string;
+  status: string;
+  stage: string;
+  stage_detail: string | null;
+  updated_at: number;
+}
+
 export class D1JobStore {
   readonly backend = "d1-workflows";
 
@@ -138,41 +153,13 @@ export class D1JobStore {
       }
     }
 
-    const globalRow = await this.db
-      .prepare("SELECT COUNT(*) AS count FROM extraction_jobs WHERE status = 'queued'")
-      .first<{ count: number }>();
-    const globalQueued = Number(globalRow?.count ?? 0);
-    if (globalQueued >= params.maxQueueSize) {
-      return {
-        kind: "queue_full",
-        scope: "global",
-        lane: params.lane,
-        queued: globalQueued,
-        limit: params.maxQueueSize,
-      };
-    }
-
-    if (params.maxLaneQueueSize !== undefined && params.maxLaneQueueSize > 0) {
-      const laneRow = await this.db
-        .prepare("SELECT COUNT(*) AS count FROM extraction_jobs WHERE lane = ? AND status = 'queued'")
-        .bind(params.lane)
-        .first<{ count: number }>();
-      const laneQueued = Number(laneRow?.count ?? 0);
-      if (laneQueued >= params.maxLaneQueueSize) {
-        return {
-          kind: "queue_full",
-          scope: "lane",
-          lane: params.lane,
-          queued: laneQueued,
-          limit: params.maxLaneQueueSize,
-        };
-      }
-    }
-
     const nowMs = this.now();
     const id = this.generateId();
+    const laneLimit = params.maxLaneQueueSize ?? 0;
 
     try {
+      // Single atomic capacity-checked INSERT: eliminates TOCTOU race and avoids 1-2 separate COUNT round-trips.
+      // Pre-populates workflow_instance_id = id since WorkflowExtractionJobQueue launches with `{ id: jobId }`.
       const inserted = await this.db
         .prepare(
           `INSERT INTO extraction_jobs (
@@ -188,7 +175,10 @@ export class D1JobStore {
             attempts,
             created_at,
             updated_at
-          ) VALUES (?, ?, ?, 'queued', 'queued', NULL, ?, ?, NULL, 0, ?, ?)
+          )
+          SELECT ?, ?, ?, 'queued', 'queued', NULL, ?, ?, ?, 0, ?, ?
+          WHERE (SELECT COUNT(*) FROM extraction_jobs WHERE status = 'queued') < ?
+            AND (? <= 0 OR (SELECT COUNT(*) FROM extraction_jobs WHERE lane = ? AND status = 'queued') < ?)
           RETURNING ${JOB_COLUMNS}`,
         )
         .bind(
@@ -197,18 +187,59 @@ export class D1JobStore {
           params.lane,
           JSON.stringify(params.input),
           params.dedupeKey ?? null,
+          id,
           nowMs,
           nowMs,
+          params.maxQueueSize,
+          laneLimit,
+          params.lane,
+          laneLimit,
         )
         .first<RawJobRow>();
 
-      if (!inserted) {
-        throw new Error("D1 INSERT into extraction_jobs returned no row.");
+      if (inserted) {
+        return {
+          kind: "enqueued",
+          job: parseJobRow(inserted),
+        };
       }
 
+      // Capacity check rejected the insert. First re-check dedupe in case a concurrent request
+      // with the same dedupeKey just filled the last slot.
+      if (params.dedupeKey !== undefined) {
+        const winner = await this.findActiveByDedupe(params.ownerId, params.dedupeKey);
+        if (winner) {
+          return { kind: "deduplicated", job: winner };
+        }
+      }
+
+      // Fetch current counts to report the exact scope.
+      const counts = await this.getCounts();
+      const globalQueued = counts.queued.text + counts.queued.webpage + counts.queued.video;
+      if (globalQueued >= params.maxQueueSize) {
+        return {
+          kind: "queue_full",
+          scope: "global",
+          lane: params.lane,
+          queued: globalQueued,
+          limit: params.maxQueueSize,
+        };
+      }
+      if (laneLimit > 0) {
+        return {
+          kind: "queue_full",
+          scope: "lane",
+          lane: params.lane,
+          queued: counts.queued[params.lane],
+          limit: laneLimit,
+        };
+      }
       return {
-        kind: "enqueued",
-        job: parseJobRow(inserted),
+        kind: "queue_full",
+        scope: "global",
+        lane: params.lane,
+        queued: globalQueued,
+        limit: params.maxQueueSize,
       };
     } catch (err) {
       if (params.dedupeKey !== undefined && isUniqueConstraintError(err)) {
@@ -338,19 +369,34 @@ export class D1JobStore {
 
     const wasRunning = existing.status === "running";
     const nowMs = this.now();
-    const updated = await this.db
-      .prepare(
-        `UPDATE extraction_jobs
-        SET status = 'cancelled',
-            stage = 'cancelled',
-            stage_detail = NULL,
-            updated_at = ?,
-            completed_at = ?
-        WHERE id = ? AND status IN ('queued', 'running')
-        RETURNING ${JOB_COLUMNS}`,
-      )
-      .bind(nowMs, nowMs, id)
-      .first<RawJobRow>();
+    const updated =
+      ownerId !== undefined
+        ? await this.db
+            .prepare(
+              `UPDATE extraction_jobs
+              SET status = 'cancelled',
+                  stage = 'cancelled',
+                  stage_detail = NULL,
+                  updated_at = ?,
+                  completed_at = ?
+              WHERE id = ? AND owner_id = ? AND status IN ('queued', 'running')
+              RETURNING ${JOB_COLUMNS}`,
+            )
+            .bind(nowMs, nowMs, id, ownerId)
+            .first<RawJobRow>()
+        : await this.db
+            .prepare(
+              `UPDATE extraction_jobs
+              SET status = 'cancelled',
+                  stage = 'cancelled',
+                  stage_detail = NULL,
+                  updated_at = ?,
+                  completed_at = ?
+              WHERE id = ? AND status IN ('queued', 'running')
+              RETURNING ${JOB_COLUMNS}`,
+            )
+            .bind(nowMs, nowMs, id)
+            .first<RawJobRow>();
 
     if (!updated) {
       const latest = await this.getById(id, ownerId);
@@ -384,6 +430,36 @@ export class D1JobStore {
     return parseJobRow(row);
   }
 
+  /**
+   * Lightweight status-only read for SSE polling: avoids reading and JSON.parse()-ing
+   * potentially large `input_json` / `result_json` columns when job state has not changed.
+   */
+  async getStatusSignature(
+    id: string,
+    ownerId?: string,
+  ): Promise<D1JobStatusSignature | undefined> {
+    const row = await this.db
+      .prepare(
+        `SELECT owner_id, status, stage, stage_detail, updated_at
+        FROM extraction_jobs
+        WHERE id = ?`,
+      )
+      .bind(id)
+      .first<RawStatusSignatureRow>();
+    if (!row) return undefined;
+    if (ownerId !== undefined && row.owner_id !== ownerId) {
+      return undefined;
+    }
+    const status: JobStatus = VALID_STATUSES.has(row.status) ? (row.status as JobStatus) : "failed";
+    const stage: JobStage = VALID_STAGES.has(row.stage) ? (row.stage as JobStage) : "failed";
+    return {
+      status,
+      stage,
+      ...(row.stage_detail !== null ? { stageDetail: row.stage_detail } : {}),
+      updatedAt: row.updated_at,
+    };
+  }
+
   async getQueuePosition(id: string, lane: JobLane): Promise<number | undefined> {
     const row = await this.db
       .prepare(
@@ -404,21 +480,26 @@ export class D1JobStore {
   }
 
   async pruneExpired(olderThanTimestampMs: number): Promise<number> {
-    const res = await this.db
-      .prepare(
-        `DELETE FROM extraction_jobs
-        WHERE (
-          status IN ('completed', 'failed', 'cancelled')
-          AND completed_at IS NOT NULL
-          AND completed_at <= ?
-        ) OR (
-          status IN ('queued', 'running')
-          AND updated_at <= ?
-        )`,
-      )
-      .bind(olderThanTimestampMs, olderThanTimestampMs)
-      .run();
-    return Number(res.meta?.changes ?? 0);
+    // Split into two index-backed DELETEs (idx_extraction_jobs_completed_at and
+    // idx_extraction_jobs_active_updated_at) so SQLite avoids an OR full-table scan.
+    const [terminalRes, activeRes] = await this.db.batch([
+      this.db
+        .prepare(
+          `DELETE FROM extraction_jobs
+          WHERE status IN ('completed', 'failed', 'cancelled')
+            AND completed_at IS NOT NULL
+            AND completed_at <= ?`,
+        )
+        .bind(olderThanTimestampMs),
+      this.db
+        .prepare(
+          `DELETE FROM extraction_jobs
+          WHERE status IN ('queued', 'running')
+            AND updated_at <= ?`,
+        )
+        .bind(olderThanTimestampMs),
+    ]);
+    return Number(terminalRes?.meta?.changes ?? 0) + Number(activeRes?.meta?.changes ?? 0);
   }
 
   async getCounts(): Promise<{

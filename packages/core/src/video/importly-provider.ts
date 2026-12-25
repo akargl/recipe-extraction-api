@@ -1,4 +1,5 @@
 import { AppError, type ErrorCode } from "../errors.js";
+import { readBodyWithLimit } from "../utils/http.js";
 import type {
   VideoMetadata,
   VideoMetadataFetchOptions,
@@ -31,6 +32,7 @@ export interface ImportlyStepResult<T> {
 }
 const IMPORTLY_STT_MIN_COST_DOLLARS = 0.01;
 const MAX_ERROR_BODY_CHARS = 400;
+const MAX_IMPORTLY_RESPONSE_BYTES = 5 * 1024 * 1024;
 const TRANSCRIBE_WAIT_HEADROOM_MS = 5_000;
 const MAX_ABORT_TIMEOUT_MS = 2_147_483_647;
 
@@ -839,11 +841,16 @@ export class ImportlyVideoSourceProvider implements VideoSourceProvider {
         ...init,
         signal: requestSignal,
       });
-      const rawText = await response.text();
+      const rawText = await readBodyWithLimit(response, MAX_IMPORTLY_RESPONSE_BYTES);
       return { response, rawText };
     } catch (err) {
       if (signal?.aborted) {
         throw err;
+      }
+      if (err instanceof AppError) {
+        throw new AppError(errorCode, `Importly ${operation} response error: ${err.message}`, 502, {
+          cause: err,
+        });
       }
       if (timeoutSignal.aborted || (err instanceof Error && err.name === "TimeoutError")) {
         throw new AppError(

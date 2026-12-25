@@ -21,6 +21,7 @@ export function createVideoSourceProvider(config: AppConfig): ConfiguredVideoSou
       const downloader = new YtDlpDownloader({
         binaryPath: config.media.ytdlpPath,
         timeoutMs: config.media.ytdlpTimeoutMs,
+        maxFileSize: config.media.ytdlpMaxFileSize,
         ...(config.media.cookiesFile !== undefined ? { cookiesFile: config.media.cookiesFile } : {}),
         ...(config.media.cookiesFromBrowser !== undefined
           ? { cookiesFromBrowser: config.media.cookiesFromBrowser }
@@ -29,7 +30,9 @@ export function createVideoSourceProvider(config: AppConfig): ConfiguredVideoSou
       return {
         providerName: "ytdlp",
         transcriptionProviderName: transcriber.name,
-        provider: new YtDlpVideoSourceProvider(downloader, transcriber),
+        provider: new YtDlpVideoSourceProvider(downloader, transcriber, {
+          maxDurationSeconds: config.media.ytdlpMaxDurationSeconds,
+        }),
       };
     }
 

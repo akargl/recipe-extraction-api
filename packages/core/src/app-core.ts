@@ -1,4 +1,5 @@
 import { Hono, type Context, type MiddlewareHandler } from "hono";
+import { bodyLimit } from "hono/body-limit";
 import { logger } from "hono/logger";
 import { streamSSE } from "hono/streaming";
 import type { z } from "zod/v4";
@@ -20,6 +21,7 @@ import {
 import {
   extractTextBodySchema,
   extractUrlBodySchema,
+  JOB_ID_PATTERN,
   type ExtractUrlBody,
 } from "./schema/requests.js";
 
@@ -36,8 +38,12 @@ export interface AppDependencies {
     };
   };
   auth?: AuthConfig;
+  /** Optional pre-initialized authenticator (reuses cached SHA-256 key digests across requests). */
+  authenticator?: ApiKeyAuthenticator;
   /** Pre-generated OpenAPI document served statically (avoids runtime reflection CPU on Edge). */
   staticOpenApiSpec?: Record<string, unknown>;
+  /** Optional pre-serialized OpenAPI JSON string (avoids per-request JSON.stringify CPU on Edge). */
+  staticOpenApiSpecJson?: string;
   sseHeartbeatMs?: number;
   enableLogger?: boolean;
   close?: () => void | Promise<void>;
@@ -62,6 +68,32 @@ export interface AppRouteDecorators {
 }
 
 const DEFAULT_SSE_HEARTBEAT_MS = 15_000;
+const MAX_URL_REQUEST_BODY_BYTES = 32 * 1024;
+const MAX_TEXT_REQUEST_BODY_BYTES = 512 * 1024;
+
+function parseJobIdParam(c: Context): string {
+  const id = c.req.param("id");
+  if (!id || !JOB_ID_PATTERN.test(id)) {
+    throw new AppError("INVALID_REQUEST", "Invalid job ID format.", 400);
+  }
+  return id;
+}
+
+function createBodyLimitMiddleware(maxSize: number): MiddlewareHandler<AppEnv> {
+  return bodyLimit({
+    maxSize,
+    onError: (c) =>
+      c.json(
+        {
+          error: {
+            code: "INVALID_REQUEST",
+            message: `Request body exceeds maximum allowed size of ${maxSize} bytes.`,
+          },
+        },
+        413,
+      ),
+  });
+}
 
 const passthrough: MiddlewareHandler<AppEnv> = async (_c, next) => {
   await next();
@@ -163,7 +195,11 @@ export function createCoreApp(
 ): Hono<AppEnv> {
   const app = new Hono<AppEnv>();
   const sseHeartbeatMs = deps.sseHeartbeatMs ?? DEFAULT_SSE_HEARTBEAT_MS;
-  const authenticator = new ApiKeyAuthenticator(deps.auth ?? { enabled: false, apiKeys: [] });
+  const authenticator =
+    deps.authenticator ?? new ApiKeyAuthenticator(deps.auth ?? { enabled: false, apiKeys: [] });
+  const preSerializedOpenApi =
+    deps.staticOpenApiSpecJson ??
+    (deps.staticOpenApiSpec !== undefined ? JSON.stringify(deps.staticOpenApiSpec) : undefined);
 
   if (deps.enableLogger) {
     app.use("*", logger());
@@ -184,7 +220,9 @@ export function createCoreApp(
         provider: deps.healthInfo.transcriptionProvider,
       },
       ...(deps.healthInfo.cache !== undefined ? { cache: deps.healthInfo.cache } : {}),
-      ...(deps.auth !== undefined ? { auth: { enabled: authenticator.enabled } } : {}),
+      ...(deps.auth !== undefined || deps.authenticator !== undefined
+        ? { auth: { enabled: authenticator.enabled } }
+        : {}),
       jobs: jobStats,
     });
   });
@@ -192,8 +230,15 @@ export function createCoreApp(
   app.get(
     "/openapi.json",
     decorators.openApi ?? passthrough,
-    deps.staticOpenApiSpec !== undefined
-      ? (c) => c.json(deps.staticOpenApiSpec, 200)
+    preSerializedOpenApi !== undefined
+      ? () =>
+          new Response(preSerializedOpenApi, {
+            status: 200,
+            headers: {
+              "content-type": "application/json; charset=UTF-8",
+              "cache-control": "public, max-age=3600",
+            },
+          })
       : decorators.openApiHandler
         ? decorators.openApiHandler(app)
         : (c) =>
@@ -214,46 +259,56 @@ export function createCoreApp(
 
   app.use("/jobs/*", createAuthMiddleware(authenticator));
 
-  app.post("/jobs/extract/url", decorators.submitUrl ?? passthrough, async (c) => {
-    const caller = c.get("caller");
-    const body = await parseJsonBody(c, extractUrlBodySchema);
-    const input = buildSubmitUrlInput(c, body, caller.ownerId);
-    const submitted = await deps.jobQueue.submitUrl(input);
+  app.post(
+    "/jobs/extract/url",
+    decorators.submitUrl ?? passthrough,
+    createBodyLimitMiddleware(MAX_URL_REQUEST_BODY_BYTES),
+    async (c) => {
+      const caller = c.get("caller");
+      const body = await parseJsonBody(c, extractUrlBodySchema);
+      const input = buildSubmitUrlInput(c, body, caller.ownerId);
+      const submitted = await deps.jobQueue.submitUrl(input);
 
-    if (submitted.kind === "cached") {
-      return cachedResultResponse(c, submitted.result);
-    }
+      if (submitted.kind === "cached") {
+        return cachedResultResponse(c, submitted.result);
+      }
 
-    const headers: Record<string, string> = {
-      Location: submitted.job.statusUrl,
-    };
-    if (submitted.deduplicated) {
-      headers["X-Job-Deduplicated"] = "true";
-    }
+      const headers: Record<string, string> = {
+        Location: submitted.job.statusUrl,
+      };
+      if (submitted.deduplicated) {
+        headers["X-Job-Deduplicated"] = "true";
+      }
 
-    return c.json(submitted.job, 202, headers);
-  });
+      return c.json(submitted.job, 202, headers);
+    },
+  );
 
-  app.post("/jobs/extract/text", decorators.submitText ?? passthrough, async (c) => {
-    const caller = c.get("caller");
-    const body = await parseJsonBody(c, extractTextBodySchema);
-    const submitted = await deps.jobQueue.submitText({
-      text: body.text,
-      ownerId: caller.ownerId,
-    });
+  app.post(
+    "/jobs/extract/text",
+    decorators.submitText ?? passthrough,
+    createBodyLimitMiddleware(MAX_TEXT_REQUEST_BODY_BYTES),
+    async (c) => {
+      const caller = c.get("caller");
+      const body = await parseJsonBody(c, extractTextBodySchema);
+      const submitted = await deps.jobQueue.submitText({
+        text: body.text,
+        ownerId: caller.ownerId,
+      });
 
-    if (submitted.kind === "cached") {
-      return cachedResultResponse(c, submitted.result);
-    }
+      if (submitted.kind === "cached") {
+        return cachedResultResponse(c, submitted.result);
+      }
 
-    return c.json(submitted.job, 202, {
-      Location: submitted.job.statusUrl,
-    });
-  });
+      return c.json(submitted.job, 202, {
+        Location: submitted.job.statusUrl,
+      });
+    },
+  );
 
   app.get("/jobs/:id", decorators.getJob ?? passthrough, async (c) => {
     const caller = c.get("caller");
-    const id = c.req.param("id");
+    const id = parseJobIdParam(c);
     const job = await deps.jobQueue.getJob(id, caller.ownerId);
     if (!job) {
       throw new AppError("JOB_NOT_FOUND", `Job "${id}" not found.`, 404);
@@ -263,7 +318,7 @@ export function createCoreApp(
 
   app.delete("/jobs/:id", decorators.cancelJob ?? passthrough, async (c) => {
     const caller = c.get("caller");
-    const id = c.req.param("id");
+    const id = parseJobIdParam(c);
     const job = await deps.jobQueue.cancelJob(id, caller.ownerId);
     if (!job) {
       throw new AppError("JOB_NOT_FOUND", `Job "${id}" not found.`, 404);
@@ -273,7 +328,7 @@ export function createCoreApp(
 
   app.get("/jobs/:id/events", decorators.streamEvents ?? passthrough, async (c) => {
     const caller = c.get("caller");
-    const id = c.req.param("id");
+    const id = parseJobIdParam(c);
     const pendingEvents: JobEvent[] = [];
     let closed = false;
     let notifyWaiter: (() => void) | undefined;
