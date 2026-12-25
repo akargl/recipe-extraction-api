@@ -2,6 +2,7 @@ import { resolver, type GenerateSpecOptions } from "hono-openapi";
 import { USER_ID_PATTERN } from "./auth/api-key.js";
 import { errorResponseSchema } from "./errors.js";
 import { CACHE_STATUSES } from "./extractors/types.js";
+import { JOB_ID_PATTERN } from "./schema/requests.js";
 
 export const OPENAPI_VERSION = "3.1.0";
 export const OPENAPI_API_VERSION = "1.0.0";
@@ -162,6 +163,8 @@ export function createOpenApiSpecOptions(): Partial<GenerateSpecOptions> {
             schema: {
               type: "string",
               minLength: 1,
+              maxLength: 128,
+              pattern: JOB_ID_PATTERN.source,
             },
           },
           XUserIdHeader: {
@@ -308,6 +311,20 @@ export function createOpenApiSpecOptions(): Partial<GenerateSpecOptions> {
                     code: "UNAUTHORIZED",
                     message:
                       'Missing API key. Provide "Authorization: Bearer <key>" or "X-API-Key: <key>".',
+                  },
+                },
+              },
+            },
+          },
+          PayloadTooLarge: {
+            description: "Request body exceeds maximum allowed size for this endpoint.",
+            content: {
+              "application/json": {
+                schema: resolver(errorResponseSchema),
+                example: {
+                  error: {
+                    code: "INVALID_REQUEST",
+                    message: "Request body exceeds maximum allowed size of 32768 bytes.",
                   },
                 },
               },

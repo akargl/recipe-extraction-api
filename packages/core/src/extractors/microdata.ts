@@ -1,4 +1,5 @@
 import type { SchemaHowToStep, SchemaOrgRecipe } from "../schema/recipe.js";
+import { isSafeImageUrl } from "./json-ld-core.js";
 
 export function buildMicrodataRecipe(
   props: ReadonlyMap<string, string[]>,
@@ -31,8 +32,10 @@ export function buildMicrodataRecipe(
 
   const description = firstProp("description");
   if (description) recipe.description = description;
-  const image = firstProp("image");
-  if (image) recipe.image = image;
+  const image = firstProp("image")?.trim();
+  if (image && isSafeImageUrl(image)) {
+    recipe.image = image;
+  }
   const author = firstProp("author");
   if (author) recipe.author = { "@type": "Person", name: author };
 

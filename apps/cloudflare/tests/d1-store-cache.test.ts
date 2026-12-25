@@ -193,5 +193,10 @@ describe("D1JobStore", () => {
     // Late workflow completion must not overwrite cancelled state
     expect(await store.complete(res.job.id, SAMPLE_RESULT)).toBeUndefined();
     expect((await store.getById(res.job.id))?.status).toBe("cancelled");
+
+    // Lightweight status signature respects ownerId and reflects current status
+    const sig = await store.getStatusSignature(res.job.id, "anon");
+    expect(sig).toMatchObject({ status: "cancelled", stage: "cancelled" });
+    expect(await store.getStatusSignature(res.job.id, "other-owner")).toBeUndefined();
   });
 });

@@ -52,4 +52,15 @@ Add a pinch of salt.
 `;
     expect(parseSubtitleContent("sub.en.srt", srt)).toBe("Boil the water.\nAdd a pinch of salt.");
   });
+
+  it("handles out-of-range numeric HTML entities safely without double-decoding", () => {
+    const vtt = `WEBVTT
+
+00:00:00.000 --> 00:00:02.000
+Mix &amp;lt;salt&amp;gt; &#99999999; &#xFFFFFF; &#39;ok&#39;
+`;
+    const parsed = parseVttOrSrtSubtitles(vtt);
+    expect(parsed).toContain("&lt;salt&gt;");
+    expect(parsed).toContain("'ok'");
+  });
 });

@@ -5,6 +5,7 @@ import {
   AppError,
   createApp,
   LlmRecipeExtractor,
+  readBodyWithLimit,
   RecipeExtractionService,
   VideoRecipeExtractor,
   type JobSnapshot,
@@ -811,5 +812,65 @@ describe("Hono HTTP API", () => {
       message: "Blocked by anti-bot challenge.",
       status: 502,
     });
+  });
+
+  it("enforces request body size limits, url length bounds, and job ID format validation", async () => {
+    const service = {
+      getCachedUrl: vi.fn(async () => undefined),
+      extractFromUrl: vi.fn(),
+      extractFromText: vi.fn(),
+    } as unknown as RecipeExtractionService;
+
+    const app = buildTestApp(service);
+
+    // Oversized body on /jobs/extract/url -> 413
+    const hugeUrlPayload = JSON.stringify({ url: "https://example.com/" + "a".repeat(40_000) });
+    const tooLargeUrl = await app.request("/jobs/extract/url", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: hugeUrlPayload,
+    });
+    expect(tooLargeUrl.status).toBe(413);
+    expect((await tooLargeUrl.json()).error.code).toBe("INVALID_REQUEST");
+
+    // URL > 4096 chars (but under 32 KB body limit) -> 400 INVALID_REQUEST
+    const overMaxUrl = await app.request("/jobs/extract/url", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url: "https://example.com/" + "a".repeat(4_200) }),
+    });
+    expect(overMaxUrl.status).toBe(400);
+    expect((await overMaxUrl.json()).error.code).toBe("INVALID_REQUEST");
+
+    // Invalid job ID format -> 400 INVALID_REQUEST without touching store
+    const badIdGet = await app.request(`/jobs/${"a".repeat(150)}`);
+    expect(badIdGet.status).toBe(400);
+    expect((await badIdGet.json()).error.code).toBe("INVALID_REQUEST");
+
+    const badIdChars = await app.request("/jobs/bad%20id!");
+    expect(badIdChars.status).toBe(400);
+
+    // readBodyWithLimit fast-rejects declared oversized Content-Length and decodes non-UTF-8 charsets
+    let streamPulled = false;
+    const oversizedResponse = new Response(
+      new ReadableStream({
+        pull(controller) {
+          streamPulled = true;
+          controller.close();
+        },
+      }),
+      { headers: { "content-length": "99999999", "content-type": "text/html" } },
+    );
+    await expect(readBodyWithLimit(oversizedResponse, 1024)).rejects.toMatchObject({
+      code: "FETCH_FAILED",
+    });
+    expect(streamPulled).toBe(false);
+
+    // ISO-8859-1 bytes for "Käsekuchen" (ä = 0xE4)
+    const latin1Bytes = new Uint8Array([0x4b, 0xe4, 0x73, 0x65, 0x6b, 0x75, 0x63, 0x68, 0x65, 0x6e]);
+    const latin1Res = new Response(latin1Bytes, {
+      headers: { "content-type": "text/html; charset=iso-8859-1" },
+    });
+    expect(await readBodyWithLimit(latin1Res, 1024)).toBe("Käsekuchen");
   });
 });

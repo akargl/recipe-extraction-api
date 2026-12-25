@@ -194,7 +194,7 @@ export function buildOwnerId(keyId: string | undefined, userId: string | undefin
 export class ApiKeyAuthenticator {
   readonly enabled: boolean;
   private readonly rawKeys: readonly ApiKeyCredential[];
-  private entriesPromise: Promise<HashedKeyEntry[]> | undefined;
+  private resolvedEntries: HashedKeyEntry[] | undefined;
 
   constructor(config: AuthConfig) {
     this.enabled = config.enabled;
@@ -209,16 +209,20 @@ export class ApiKeyAuthenticator {
     }
   }
 
-  private getEntries(): Promise<HashedKeyEntry[]> {
-    if (!this.entriesPromise) {
-      this.entriesPromise = Promise.all(
-        this.rawKeys.map(async (key) => ({
-          id: key.id,
-          digest: await sha256(key.secret),
-        })),
-      );
+  private async getEntries(): Promise<HashedKeyEntry[]> {
+    if (this.resolvedEntries !== undefined) {
+      return this.resolvedEntries;
     }
-    return this.entriesPromise;
+    // Compute digests in the current request context and cache only the settled array
+    // (safe across Cloudflare Workers isolate IoContexts and never caches rejections).
+    const entries = await Promise.all(
+      this.rawKeys.map(async (key) => ({
+        id: key.id,
+        digest: await sha256(key.secret),
+      })),
+    );
+    this.resolvedEntries = entries;
+    return entries;
   }
 
   /**

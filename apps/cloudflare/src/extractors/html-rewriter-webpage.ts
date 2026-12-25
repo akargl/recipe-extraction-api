@@ -11,6 +11,7 @@ import {
   type ExtractionResult,
   type FetchHtmlOptions,
   type RecipeSourceMetadata,
+  type SchemaOrgRecipe,
 } from "@recipe-extraction/core/edge";
 
 export type ParsedWebpageResult =
@@ -130,6 +131,19 @@ function cleanStructuredLines(raw: string): string {
 }
 
 function createByteLimitedResponse(response: Response, maxBytes: number): Response {
+  const contentLengthHeader = response.headers.get("content-length");
+  if (contentLengthHeader !== null) {
+    const declaredLength = Number(contentLengthHeader.trim());
+    if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+      void response.body?.cancel().catch(() => {});
+      throw new AppError(
+        "FETCH_FAILED",
+        `Response body exceeded maximum allowed size of ${maxBytes} bytes.`,
+        502,
+      );
+    }
+  }
+
   if (!response.body) {
     return response;
   }
@@ -221,9 +235,10 @@ export async function parseHtmlResponseWithRewriter(
   let sawH1 = false;
   let inFirstH1 = false;
 
-  const jsonLdBlocks: string[] = [];
   let inJsonLdScript = false;
   let currentJsonLd = "";
+  let earlyJsonLdRecipe: SchemaOrgRecipe | undefined;
+  let headClosed = false;
 
   let foundRecipeMicrodata = false;
   let inRecipeMicrodata = false;
@@ -231,18 +246,32 @@ export async function parseHtmlResponseWithRewriter(
   const activeProps: ActiveItemProp[] = [];
   const microdataProps = new Map<string, string[]>();
 
-  let mainDepth = 0;
+  let sawFirstMain = false;
+  let inFirstMain = false;
   let stage2ScriptDepth = 0;
-  let mainText = "";
-  let bodyText = "";
+  const mainParts: string[] = [];
+  let mainLen = 0;
+  const bodyParts: string[] = [];
+  let bodyLen = 0;
+
+  const appendMain = (chunk: string) => {
+    if (inFirstMain && mainLen < TEXT_BUFFER_HARD_CAP) {
+      mainParts.push(chunk);
+      mainLen += chunk.length;
+    }
+  };
+
+  const appendBody = (chunk: string) => {
+    if (bodyLen < TEXT_BUFFER_HARD_CAP) {
+      bodyParts.push(chunk);
+      bodyLen += chunk.length;
+    }
+  };
 
   const appendBodyMarker = (marker: string) => {
-    if (mainDepth > 0 && mainText.length < TEXT_BUFFER_HARD_CAP) {
-      mainText += marker;
-    }
-    if (bodyText.length < TEXT_BUFFER_HARD_CAP) {
-      bodyText += marker;
-    }
+    if (earlyJsonLdRecipe !== undefined) return;
+    appendMain(marker);
+    appendBody(marker);
   };
 
   const recordMicrodataProp = (propName: string, value: string, nestedDepth: number) => {
@@ -262,6 +291,18 @@ export async function parseHtmlResponseWithRewriter(
 
   // Stage 1: Extract structured data & strip all noise/scripts natively in Rust.
   const stage1 = makeRewriter()
+    .on("head", {
+      element(el) {
+        el.onEndTag(() => {
+          headClosed = true;
+        });
+      },
+    })
+    .on("body", {
+      element() {
+        headClosed = true;
+      },
+    })
     .on("head base[href]", {
       element(el) {
         if (baseHref === undefined) {
@@ -327,12 +368,19 @@ export async function parseHtmlResponseWithRewriter(
       element(el) {
         const type = (getDecodedAttribute(el, "type") ?? "").toLowerCase();
         if (type.includes("ld+json")) {
+          if (earlyJsonLdRecipe !== undefined) {
+            el.remove();
+            return;
+          }
           inJsonLdScript = true;
           currentJsonLd = "";
           el.onEndTag(() => {
-            jsonLdBlocks.push(currentJsonLd);
+            const block = currentJsonLd;
             currentJsonLd = "";
             inJsonLdScript = false;
+            if (earlyJsonLdRecipe === undefined) {
+              earlyJsonLdRecipe = extractRecipeFromJsonLdBlocks([block]);
+            }
           });
         } else {
           // Remove all non-JSON-LD <script> tags natively in Rust so Stage 2 never sees them.
@@ -346,8 +394,9 @@ export async function parseHtmlResponseWithRewriter(
         }
       },
     })
-    .on('[itemscope][itemtype*="schema.org/Recipe"]', {
+    .on('[itemscope][itemtype*="schema.org/Recipe"], [itemscope][itemtype*="schema.org/recipe"]', {
       element(el) {
+        if (earlyJsonLdRecipe !== undefined) return;
         const tag = el.tagName.toLowerCase();
         if (!foundRecipeMicrodata && !VOID_HTML_TAGS.has(tag)) {
           foundRecipeMicrodata = true;
@@ -358,7 +407,10 @@ export async function parseHtmlResponseWithRewriter(
         }
       },
       text: decodeTextNodes(
-        () => inRecipeMicrodata && activeProps.some((prop) => prop.text.length < 4096),
+        () =>
+          earlyJsonLdRecipe === undefined &&
+          inRecipeMicrodata &&
+          activeProps.some((prop) => prop.text.length < 4096),
         (text) => {
           for (const prop of activeProps) {
             if (prop.text.length < 4096) {
@@ -370,7 +422,7 @@ export async function parseHtmlResponseWithRewriter(
     })
     .on("[itemscope]", {
       element(el) {
-        if (!inRecipeMicrodata) return;
+        if (earlyJsonLdRecipe !== undefined || !inRecipeMicrodata) return;
         const tag = el.tagName.toLowerCase();
         if (VOID_HTML_TAGS.has(tag)) return;
         const itemType = (getDecodedAttribute(el, "itemtype") ?? "").toLowerCase();
@@ -383,7 +435,7 @@ export async function parseHtmlResponseWithRewriter(
     })
     .on("[itemprop]", {
       element(el) {
-        if (!inRecipeMicrodata) return;
+        if (earlyJsonLdRecipe !== undefined || !inRecipeMicrodata) return;
         const rawProp = getDecodedAttribute(el, "itemprop") ?? "";
         const names = rawProp
           .trim()
@@ -435,9 +487,11 @@ export async function parseHtmlResponseWithRewriter(
     });
 
   // Stage 2: Extract readable body text from the already-cleaned stream (noise & non-JSON-LD scripts already gone).
+  // Short-circuits completely once a valid JSON-LD recipe has already been parsed in Stage 1.
   const stage2 = makeRewriter()
     .on("script", {
       element(el) {
+        if (earlyJsonLdRecipe !== undefined) return;
         stage2ScriptDepth += 1;
         el.onEndTag(() => {
           stage2ScriptDepth = Math.max(0, stage2ScriptDepth - 1);
@@ -446,17 +500,19 @@ export async function parseHtmlResponseWithRewriter(
     })
     .on("main, article", {
       element(el) {
+        if (earlyJsonLdRecipe !== undefined || sawFirstMain) return;
         const tag = el.tagName.toLowerCase();
         if (VOID_HTML_TAGS.has(tag)) return;
-        mainDepth += 1;
+        sawFirstMain = true;
+        inFirstMain = true;
         el.onEndTag(() => {
-          mainDepth = Math.max(0, mainDepth - 1);
+          inFirstMain = false;
         });
       },
     })
     .on(BLOCK_TEXT_SELECTOR, {
       element(el) {
-        if (stage2ScriptDepth > 0) return;
+        if (earlyJsonLdRecipe !== undefined || stage2ScriptDepth > 0) return;
         const tag = el.tagName.toLowerCase();
         appendBodyMarker(tag === "li" ? "\n- " : "\n");
         if (!VOID_HTML_TAGS.has(tag)) {
@@ -468,20 +524,21 @@ export async function parseHtmlResponseWithRewriter(
     })
     .on("body", {
       text: decodeTextNodes(
-        () => stage2ScriptDepth === 0 && (bodyText.length < TEXT_BUFFER_HARD_CAP ||
-          (mainDepth > 0 && mainText.length < TEXT_BUFFER_HARD_CAP)),
+        () =>
+          earlyJsonLdRecipe === undefined &&
+          stage2ScriptDepth === 0 &&
+          (bodyLen < TEXT_BUFFER_HARD_CAP || (inFirstMain && mainLen < TEXT_BUFFER_HARD_CAP)),
         (text) => {
-          if (mainDepth > 0 && mainText.length < TEXT_BUFFER_HARD_CAP) {
-            mainText += text;
-          }
-          if (bodyText.length < TEXT_BUFFER_HARD_CAP) {
-            bodyText += text;
-          }
+          appendMain(text);
+          appendBody(text);
         },
       ),
     });
 
   // Stream Stage 1 -> Stage 2 and drain output without holding full HTML in memory.
+  // Once <head> has closed (so <base> and <link rel="canonical"> have been seen) and a valid
+  // JSON-LD Recipe has been extracted, cancel the stream immediately to skip parsing/downloading
+  // the rest of the page body.
   const cleanedStream = stage1.transform(limitedResponse);
   const transformed = stage2.transform(cleanedStream);
   if (transformed.body) {
@@ -490,6 +547,10 @@ export async function parseHtmlResponseWithRewriter(
       while (true) {
         const { done } = await reader.read();
         if (done) break;
+        if (headClosed && earlyJsonLdRecipe !== undefined) {
+          await reader.cancel();
+          break;
+        }
       }
     } finally {
       reader.releaseLock();
@@ -501,8 +562,11 @@ export async function parseHtmlResponseWithRewriter(
   const sourceUrl = selectCanonicalWebUrl(finalUrl, baseHref, canonicalCandidates);
 
   // 1. JSON-LD takes highest precedence (zero LLM call!).
-  const jsonLdRecipe = extractRecipeFromJsonLdBlocks(jsonLdBlocks, sourceUrl);
-  if (jsonLdRecipe) {
+  if (earlyJsonLdRecipe !== undefined) {
+    const jsonLdRecipe =
+      earlyJsonLdRecipe.url !== undefined
+        ? earlyJsonLdRecipe
+        : { ...earlyJsonLdRecipe, url: sourceUrl };
     return {
       kind: "structured",
       result: {
@@ -536,8 +600,8 @@ export async function parseHtmlResponseWithRewriter(
   }
 
   // 3. Readable text fallback for LLM extraction in the next Workflow step.
-  const cleanedMain = cleanStructuredLines(mainText);
-  const text = cleanedMain.length >= 200 ? cleanedMain : cleanStructuredLines(bodyText);
+  const cleanedMain = cleanStructuredLines(mainParts.join(""));
+  const text = cleanedMain.length >= 200 ? cleanedMain : cleanStructuredLines(bodyParts.join(""));
 
   if (text.length < 30) {
     throw new AppError(
@@ -584,7 +648,13 @@ export async function fetchAndParseWebpageEdge(
     assertValidHtmlResponse(response, finalUrl, preview);
   }
 
-  const contentType = assertValidHtmlResponse(response, finalUrl, "");
+  let contentType: string;
+  try {
+    contentType = assertValidHtmlResponse(response, finalUrl, "");
+  } catch (err) {
+    await response.body?.cancel().catch(() => {});
+    throw err;
+  }
 
   if (contentType.includes("text/plain")) {
     const rawText = (await readBodyWithLimit(response, fetchOpts.maxBytes)).trim();

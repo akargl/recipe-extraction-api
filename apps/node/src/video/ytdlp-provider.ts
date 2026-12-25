@@ -1,23 +1,35 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type {
-  VideoMetadata,
-  VideoMetadataFetchOptions,
-  VideoSourceProvider,
-  VideoTranscript,
-  VideoTranscriptFetchOptions,
+import {
+  AppError,
+  type VideoMetadata,
+  type VideoMetadataFetchOptions,
+  type VideoSourceProvider,
+  type VideoTranscript,
+  type VideoTranscriptFetchOptions,
 } from "@recipe-extraction/core";
 import type { MediaDownloader } from "../extractors/ytdlp.js";
 import type { Transcriber } from "../transcription/types.js";
 
+export interface YtDlpVideoSourceProviderOptions {
+  /** Maximum video duration (seconds) allowed for audio download & transcription. 0 disables the cap. */
+  maxDurationSeconds?: number;
+}
+
+const DEFAULT_MAX_DURATION_SECONDS = 1_800;
+
 export class YtDlpVideoSourceProvider implements VideoSourceProvider {
   readonly name = "ytdlp";
+  private readonly maxDurationSeconds: number;
 
   constructor(
     private readonly downloader: MediaDownloader,
     private readonly transcriber: Transcriber,
-  ) {}
+    options?: YtDlpVideoSourceProviderOptions,
+  ) {
+    this.maxDurationSeconds = options?.maxDurationSeconds ?? DEFAULT_MAX_DURATION_SECONDS;
+  }
 
   async fetchMetadata(url: URL, options?: VideoMetadataFetchOptions): Promise<VideoMetadata> {
     options?.signal?.throwIfAborted();
@@ -32,14 +44,15 @@ export class YtDlpVideoSourceProvider implements VideoSourceProvider {
     const mode = options?.mode ?? "auto";
     signal?.throwIfAborted();
 
+    let metadata = options?.metadata;
+
     if (mode === "auto" || mode === "subtitles") {
-      const providedMetadata = options?.metadata;
-      const metadata =
-        providedMetadata !== undefined &&
-        (providedMetadata.subtitles !== undefined ||
-          providedMetadata.automaticCaptions !== undefined)
-          ? providedMetadata
-          : await this.downloader.fetchMetadata(url.href, signal);
+      if (
+        metadata === undefined ||
+        (metadata.subtitles === undefined && metadata.automaticCaptions === undefined)
+      ) {
+        metadata = await this.downloader.fetchMetadata(url.href, signal);
+      }
       const hasPlatformSubs =
         (metadata.subtitles?.length ?? 0) > 0 || (metadata.automaticCaptions?.length ?? 0) > 0;
 
@@ -73,6 +86,28 @@ export class YtDlpVideoSourceProvider implements VideoSourceProvider {
     }
 
     signal?.throwIfAborted();
+    if (metadata === undefined) {
+      metadata = await this.downloader.fetchMetadata(url.href, signal);
+    }
+    if (metadata.isLive === true) {
+      throw new AppError(
+        "VIDEO_EXTRACTION_FAILED",
+        "Live streams cannot be downloaded for audio transcription.",
+        422,
+      );
+    }
+    if (
+      this.maxDurationSeconds > 0 &&
+      metadata.duration !== undefined &&
+      metadata.duration > this.maxDurationSeconds
+    ) {
+      throw new AppError(
+        "VIDEO_EXTRACTION_FAILED",
+        `Video duration (${Math.round(metadata.duration)}s) exceeds the maximum allowed ${this.maxDurationSeconds}s for audio transcription.`,
+        422,
+      );
+    }
+
     options?.onStage?.("downloading_audio", "Downloading video audio track");
     const audioDir = await mkdtemp(join(tmpdir(), "recipe-audio-"));
     try {

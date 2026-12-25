@@ -49,7 +49,9 @@
         "example": "job_0195f1b2-3c4d-7e8f-9a0b-1c2d3e4f5a6b",
         "schema": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9._-]{1,128}$"
         }
       },
       "XUserIdHeader": {
@@ -203,6 +205,22 @@
               "error": {
                 "code": "UNAUTHORIZED",
                 "message": "Missing API key. Provide \"Authorization: Bearer <key>\" or \"X-API-Key: <key>\"."
+              }
+            }
+          }
+        }
+      },
+      "PayloadTooLarge": {
+        "description": "Request body exceeds maximum allowed size for this endpoint.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            },
+            "example": {
+              "error": {
+                "code": "INVALID_REQUEST",
+                "message": "Request body exceeds maximum allowed size of 32768 bytes."
               }
             }
           }
@@ -1207,6 +1225,7 @@
           "url": {
             "type": "string",
             "minLength": 1,
+            "maxLength": 4096,
             "format": "uri",
             "description": "Public HTTP(S) URL of a recipe webpage, Instagram post/reel, or YouTube video.",
             "examples": [
@@ -1498,6 +1517,9 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
           "500": {
             "$ref": "#/components/responses/InternalServerError"
           },
@@ -1573,6 +1595,9 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
           },
           "500": {
             "$ref": "#/components/responses/InternalServerError"

@@ -666,4 +666,99 @@ describe("Cloudflare Worker config, Workflows, Webhooks, and App", () => {
     expect(failedJob?.error?.message).toContain("ECONNREFUSED");
     expect(failedJob?.error?.message).not.toContain("Illegal invocation");
   });
+
+  it("aborts workflow before paid LLM step when job was cancelled between steps", async () => {
+    const { db } = setupDb();
+    const config = loadWorkerConfig({ OPENAI_API_KEY: "test-key" });
+    const jobStore = new D1JobStore({ db });
+    const llmExtract = vi.fn(async () => ({
+      hasRecipe: true,
+      isComplete: true,
+      recipe: buildSchemaOrgRecipe({
+        name: "Should Never Run",
+        ingredientSections: [{ ingredients: ["flour"] }],
+        instructionSections: [{ steps: ["bake"] }],
+      }),
+    }));
+    const llmExtractor = { extract: llmExtract } as unknown as LlmRecipeExtractor;
+
+    const enq = await jobStore.enqueue({
+      ownerId: "anon",
+      lane: "webpage",
+      input: {
+        kind: "url",
+        url: "https://example.com/slow-page",
+        normalizedUrl: "https://example.com/slow-page",
+      },
+      maxQueueSize: 10,
+    });
+    if (enq.kind !== "enqueued") throw new Error("expected enqueued");
+
+    const wf = createFakeWorkflowStep();
+    const outcome = await runExtractionWorkflow(
+      { jobId: enq.job.id, lane: "webpage", input: enq.job.input },
+      wf.step,
+      {
+        config,
+        jobStore,
+        llmExtractor,
+        fetchAndParseWebpage: async () => {
+          // Simulate client cancelling the job during webpage fetch
+          await jobStore.cancel(enq.job.id, "anon");
+          return {
+            kind: "needs_llm",
+            sourceUrl: "https://example.com/slow-page",
+            text: "200g flour, 2 eggs, fry in butter.",
+            metadata: { url: "https://example.com/slow-page" },
+          };
+        },
+      },
+      enq.job.id,
+    );
+
+    expect(outcome.status).toBe("cancelled");
+    expect(llmExtract).not.toHaveBeenCalled();
+  });
+
+  it("reuses cached Worker app instance across requests and invalidates on env/binding change", async () => {
+    vi.doMock("cloudflare:workers", () => ({
+      WorkflowEntrypoint: class {},
+    }));
+    const { getOrCreateCloudflareApp } = await import("../src/index.js");
+
+    const { db } = setupDb();
+    const { db: db2 } = setupDb();
+    const workflow = {
+      create: vi.fn(async ({ id }: { id?: string }) => ({ id: id ?? "wf_1" })),
+      get: vi.fn(),
+    } as unknown as Workflow<ExtractionWorkflowParams>;
+
+    const baseEnv = {
+      RECIPE_DB: db,
+      EXTRACTION_WORKFLOW: workflow,
+      AUTH_ENABLED: "false",
+      OPENAI_API_KEY: "sk-1",
+    };
+
+    const app1 = getOrCreateCloudflareApp(baseEnv);
+    const app2 = getOrCreateCloudflareApp({ ...baseEnv, OPENAI_API_KEY: "sk-2" });
+    // Workflow-only secrets do not invalidate the HTTP app cache
+    expect(app2).toBe(app1);
+
+    // Changing API_KEYS or D1 binding invalidates and rebuilds cleanly
+    const app3 = getOrCreateCloudflareApp({
+      ...baseEnv,
+      AUTH_ENABLED: "true",
+      API_KEYS: "client:secret-token-123456",
+    });
+    expect(app3).not.toBe(app1);
+
+    const app4 = getOrCreateCloudflareApp({
+      ...baseEnv,
+      RECIPE_DB: db2,
+      AUTH_ENABLED: "true",
+      API_KEYS: "client:secret-token-123456",
+    });
+    expect(app4).not.toBe(app3);
+  });
 });

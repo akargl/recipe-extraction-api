@@ -1,13 +1,29 @@
+const NAMED_HTML_ENTITIES: Record<string, string> = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  nbsp: " ",
+};
+
+function safeFromCodePoint(codePoint: number): string {
+  if (!Number.isInteger(codePoint) || codePoint < 0 || codePoint > 0x10ffff) {
+    return "\uFFFD";
+  }
+  return String.fromCodePoint(codePoint);
+}
+
 function decodeHtmlEntities(text: string): string {
-  return text
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;|&apos;/g, "'")
-    .replace(/&nbsp;/g, " ")
-    .replace(/&#(\d+);/g, (_, code: string) => String.fromCodePoint(Number(code)))
-    .replace(/&#x([0-9a-f]+);/gi, (_, hex: string) => String.fromCodePoint(parseInt(hex, 16)));
+  return text.replace(
+    /&(?:(amp|lt|gt|quot|apos|nbsp)|#(\d{1,7})|#x([0-9a-f]{1,6}));/gi,
+    (match, named?: string, dec?: string, hex?: string) => {
+      if (named) return NAMED_HTML_ENTITIES[named.toLowerCase()] ?? match;
+      if (dec) return safeFromCodePoint(Number.parseInt(dec, 10));
+      if (hex) return safeFromCodePoint(Number.parseInt(hex, 16));
+      return match;
+    },
+  );
 }
 
 function deduplicateRollingLines(lines: string[]): string {

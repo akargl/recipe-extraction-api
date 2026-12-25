@@ -1,3 +1,6 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -16,6 +19,7 @@ import {
 } from "@recipe-extraction/core";
 import { loadConfig } from "../src/config.js";
 import type { MediaDownloader } from "../src/extractors/ytdlp.js";
+import { OpenAiWhisperTranscriber } from "../src/transcription/openai-whisper.js";
 import type { Transcriber } from "../src/transcription/types.js";
 import { createVideoSourceProvider } from "../src/video/factory.js";
 import { YtDlpVideoSourceProvider } from "../src/video/ytdlp-provider.js";
@@ -972,5 +976,78 @@ describe("Video provider config and factory", () => {
     expect(configuredYtDlp.providerName).toBe("ytdlp");
     expect(configuredYtDlp.transcriptionProviderName).toBe("whisper-cli");
     expect(configuredYtDlp.provider).toBeInstanceOf(YtDlpVideoSourceProvider);
+  });
+
+  it("blocks livestreams, oversized durations, and oversized Whisper uploads before downloading or reading", async () => {
+    const downloader: MediaDownloader = {
+      fetchMetadata: vi.fn(),
+      downloadSubtitles: vi.fn(),
+      downloadAudio: vi.fn(),
+    };
+    const transcriber: Transcriber = {
+      name: "mock",
+      transcribe: vi.fn(),
+    };
+    const provider = new YtDlpVideoSourceProvider(downloader, transcriber, {
+      maxDurationSeconds: 600,
+    });
+
+    await expect(
+      provider.fetchTranscript(new URL("https://www.youtube.com/watch?v=live123"), {
+        mode: "audio",
+        metadata: { isLive: true, subtitles: [], automaticCaptions: [] },
+      }),
+    ).rejects.toMatchObject({ code: "VIDEO_EXTRACTION_FAILED", status: 422 });
+
+    await expect(
+      provider.fetchTranscript(new URL("https://www.youtube.com/watch?v=long123"), {
+        mode: "audio",
+        metadata: { duration: 3600, subtitles: [], automaticCaptions: [] },
+      }),
+    ).rejects.toMatchObject({ code: "VIDEO_EXTRACTION_FAILED", status: 422 });
+    expect(downloader.downloadAudio).not.toHaveBeenCalled();
+
+    // Even when options.metadata is omitted, fetchTranscript fetches metadata and enforces guards
+    const autoDownloader: MediaDownloader = {
+      fetchMetadata: vi.fn(async () => ({
+        duration: 7200,
+        subtitles: [],
+        automaticCaptions: [],
+      })),
+      downloadSubtitles: vi.fn(),
+      downloadAudio: vi.fn(),
+    };
+    const autoProvider = new YtDlpVideoSourceProvider(autoDownloader, transcriber, {
+      maxDurationSeconds: 600,
+    });
+    await expect(
+      autoProvider.fetchTranscript(new URL("https://www.youtube.com/watch?v=long456"), {
+        mode: "auto",
+      }),
+    ).rejects.toMatchObject({ code: "VIDEO_EXTRACTION_FAILED", status: 422 });
+    await expect(
+      autoProvider.fetchTranscript(new URL("https://www.youtube.com/watch?v=long789"), {
+        mode: "audio",
+      }),
+    ).rejects.toMatchObject({ code: "VIDEO_EXTRACTION_FAILED", status: 422 });
+    expect(autoDownloader.downloadAudio).not.toHaveBeenCalled();
+
+    const dir = await mkdtemp(join(tmpdir(), "whisper-limit-test-"));
+    try {
+      const filePath = join(dir, "big.mp3");
+      await writeFile(filePath, Buffer.alloc(2048));
+      const whisper = new OpenAiWhisperTranscriber({
+        baseUrl: "https://api.openai.com/v1",
+        model: "whisper-1",
+        timeoutMs: 5000,
+        maxFileBytes: 1024,
+      });
+      await expect(whisper.transcribe(filePath)).rejects.toMatchObject({
+        code: "TRANSCRIPTION_FAILED",
+        status: 422,
+      });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

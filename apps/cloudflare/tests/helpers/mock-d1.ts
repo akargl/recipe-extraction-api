@@ -1,11 +1,11 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 
-const MIGRATION_PATH = resolve(
+const MIGRATIONS_DIR = resolve(
   dirname(fileURLToPath(import.meta.url)),
-  "../../migrations/0001_initial.sql",
+  "../../migrations",
 );
 
 class MockD1PreparedStatement {
@@ -63,8 +63,12 @@ export interface TestD1Database {
  */
 export function createTestD1Database(): TestD1Database {
   const raw = new DatabaseSync(":memory:");
-  const migrationSql = readFileSync(MIGRATION_PATH, "utf8");
-  raw.exec(migrationSql);
+  const migrationFiles = readdirSync(MIGRATIONS_DIR)
+    .filter((file) => file.endsWith(".sql"))
+    .sort();
+  for (const file of migrationFiles) {
+    raw.exec(readFileSync(resolve(MIGRATIONS_DIR, file), "utf8"));
+  }
 
   const db = {
     prepare(query: string) {

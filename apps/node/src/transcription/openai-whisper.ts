@@ -1,6 +1,6 @@
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { basename, extname } from "node:path";
-import { AppError } from "@recipe-extraction/core";
+import { AppError, readBodyWithLimit } from "@recipe-extraction/core";
 import type { TranscribeOptions, Transcriber } from "./types.js";
 
 export interface OpenAiWhisperConfig {
@@ -8,7 +8,12 @@ export interface OpenAiWhisperConfig {
   apiKey?: string;
   model: string;
   timeoutMs: number;
+  /** Maximum audio file size in bytes loaded for API upload (defaults to 25 MiB). */
+  maxFileBytes?: number;
 }
+
+const DEFAULT_MAX_AUDIO_UPLOAD_BYTES = 25 * 1024 * 1024;
+const MAX_TRANSCRIPTION_RESPONSE_BYTES = 5 * 1024 * 1024;
 
 const MIME_BY_EXT: Record<string, string> = {
   ".mp3": "audio/mpeg",
@@ -27,6 +32,16 @@ export class OpenAiWhisperTranscriber implements Transcriber {
   constructor(private readonly config: OpenAiWhisperConfig) {}
 
   async transcribe(audioFilePath: string, options?: TranscribeOptions): Promise<string> {
+    const maxFileBytes = this.config.maxFileBytes ?? DEFAULT_MAX_AUDIO_UPLOAD_BYTES;
+    const fileInfo = await stat(audioFilePath);
+    if (fileInfo.size > maxFileBytes) {
+      throw new AppError(
+        "TRANSCRIPTION_FAILED",
+        `Audio file size (${fileInfo.size} bytes) exceeds maximum allowed upload size of ${maxFileBytes} bytes.`,
+        422,
+      );
+    }
+
     const fileBuffer = await readFile(audioFilePath);
     const filename = basename(audioFilePath);
     const mimeType = MIME_BY_EXT[extname(filename).toLowerCase()] ?? "application/octet-stream";
@@ -71,7 +86,22 @@ export class OpenAiWhisperTranscriber implements Transcriber {
       );
     }
 
-    const bodyText = await response.text();
+    let bodyText: string;
+    try {
+      bodyText = await readBodyWithLimit(response, MAX_TRANSCRIPTION_RESPONSE_BYTES);
+    } catch (err) {
+      if (options?.signal?.aborted) {
+        throw err;
+      }
+      throw new AppError(
+        "TRANSCRIPTION_FAILED",
+        err instanceof AppError
+          ? `Transcription API response error: ${err.message}`
+          : "Failed to read transcription API response.",
+        502,
+        { cause: err },
+      );
+    }
     if (!response.ok) {
       throw new AppError(
         "TRANSCRIPTION_FAILED",

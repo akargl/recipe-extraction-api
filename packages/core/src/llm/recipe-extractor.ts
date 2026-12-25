@@ -38,6 +38,8 @@ export interface LlmRecipeAssessment {
 
 export interface LlmRecipeExtractorOptions {
   timeoutMs?: number;
+  /** SDK-level retries per generateText() call (defaults to 1; set to 0 inside durable Workflow steps). */
+  maxRetries?: number;
 }
 
 export const MAX_INPUT_CHARS = 48_000;
@@ -192,6 +194,7 @@ async function getFallbackSystemPrompt(): Promise<string> {
 export class LlmRecipeExtractor {
   private supportsStructuredOutput = true;
   private readonly timeoutMs?: number;
+  private readonly maxRetries: number;
 
   constructor(
     private readonly model: LanguageModel,
@@ -200,6 +203,7 @@ export class LlmRecipeExtractor {
     if (options?.timeoutMs !== undefined) {
       this.timeoutMs = options.timeoutMs;
     }
+    this.maxRetries = options?.maxRetries ?? 1;
   }
 
   async extract(input: ExtractWithLlmInput): Promise<LlmRecipeAssessment> {
@@ -267,7 +271,7 @@ export class LlmRecipeExtractor {
           system: SYSTEM_PROMPT,
           prompt: userPrompt,
           temperature: 0,
-          maxRetries: 1,
+          maxRetries: this.maxRetries,
           ...(abortSignal !== undefined ? { abortSignal } : {}),
           output: Output.object({
             name: "recipe_extraction",
@@ -306,7 +310,7 @@ export class LlmRecipeExtractor {
         system: fallbackSystem,
         prompt: userPrompt,
         temperature: 0,
-        maxRetries: 1,
+        maxRetries: this.maxRetries,
         ...(abortSignal !== undefined ? { abortSignal } : {}),
       });
       text = result.text;

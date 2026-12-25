@@ -81,3 +81,55 @@ export const longReferences = {
     }
   },
 };
+
+export const earlyCancelAndLowercaseMicrodata = {
+  async test() {
+    // 1. Early stream cancel: once </head> closes and JSON-LD recipe is parsed, trailing body chunks are skipped.
+    const encoder = new TextEncoder();
+    const headChunk =
+      '<html><head><link rel="canonical" href="https://example.com/fast">' +
+      '<script type="application/ld+json">{"@type":"Recipe","name":"Fast Cake","recipeIngredient":["flour"],"recipeInstructions":[{"@type":"HowToStep","text":"Bake."}]}</script>' +
+      "</head><body>";
+    const bodyChunks = Array.from({ length: 100 }, (_, i) => `<p>${"x".repeat(4096)} ${i}</p>`);
+    const allChunks = [headChunk, ...bodyChunks, "</body></html>"];
+    let pulled = 0;
+    const response = new Response(
+      new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (pulled >= allChunks.length) controller.close();
+          else controller.enqueue(encoder.encode(allChunks[pulled++]!));
+        },
+      }),
+      { headers: { "content-type": "text/html; charset=utf-8" } },
+    );
+
+    const parsed = await parseHtmlResponseWithRewriter(response, pageUrl, { maxBytes: 1_000_000 });
+    if (
+      parsed.kind !== "structured" ||
+      parsed.result.method !== "json-ld" ||
+      parsed.result.sourceUrl !== "https://example.com/fast"
+    ) {
+      throw new Error(`Unexpected early cancel result: ${JSON.stringify(parsed)}`);
+    }
+    if (pulled >= allChunks.length) {
+      throw new Error(`Expected early stream cancellation, but pulled all ${pulled} chunks.`);
+    }
+
+    // 2. Lowercase schema.org/recipe itemtype works natively in lol-html.
+    const lowerMicro =
+      '<html><body><article itemscope itemtype="https://schema.org/recipe">' +
+      '<h1 itemprop="name">Lowercase Stew</h1>' +
+      '<li itemprop="recipeIngredient">2 carrots</li>' +
+      "</article></body></html>";
+    const parsedLower = await parseHtmlResponseWithRewriter(htmlResponse([lowerMicro]), pageUrl, {
+      maxBytes: 100_000,
+    });
+    if (
+      parsedLower.kind !== "structured" ||
+      parsedLower.result.method !== "microdata" ||
+      parsedLower.result.recipe.name !== "Lowercase Stew"
+    ) {
+      throw new Error(`Unexpected lowercase microdata result: ${JSON.stringify(parsedLower)}`);
+    }
+  },
+};

@@ -24,16 +24,52 @@ describe("URL utilities", () => {
     expect(() => parseHttpUrl("not-a-url")).toThrow();
   });
 
-  it("identifies private and loopback IPs", () => {
+  it("identifies private and loopback IPs accurately across IPv4 and 128-bit IPv6 ranges", () => {
     expect(isPrivateIp("127.0.0.1")).toBe(true);
     expect(isPrivateIp("10.0.0.5")).toBe(true);
     expect(isPrivateIp("192.168.1.10")).toBe(true);
     expect(isPrivateIp("169.254.169.254")).toBe(true);
     expect(isPrivateIp("172.16.0.1")).toBe(true);
+    expect(isPrivateIp("192.0.0.1")).toBe(true);
+    expect(isPrivateIp("192.0.2.1")).toBe(true);
+    expect(isPrivateIp("198.18.0.1")).toBe(true);
+    expect(isPrivateIp("198.51.100.1")).toBe(true);
+    expect(isPrivateIp("203.0.113.1")).toBe(true);
     expect(isPrivateIp("::1")).toBe(true);
+    expect(isPrivateIp("0:0:0:0:0:0:0:1")).toBe(true);
+    expect(isPrivateIp("::127.0.0.1")).toBe(true);
     expect(isPrivateIp("::ffff:127.0.0.1")).toBe(true);
+    expect(isPrivateIp("0:0:0:0:0:ffff:127.0.0.1")).toBe(true);
+    expect(isPrivateIp("::ffff:0:127.0.0.1")).toBe(true);
+    expect(isPrivateIp("64:ff9b::127.0.0.1")).toBe(true);
+    expect(isPrivateIp("64:ff9b:1::1")).toBe(true);
+    expect(isPrivateIp("2002:7f00:0001::1")).toBe(true);
+    expect(isPrivateIp("2001:0000::1")).toBe(true);
+    expect(isPrivateIp("2001:db8::1")).toBe(true);
+    expect(isPrivateIp("fd12::1")).toBe(true);
+    expect(isPrivateIp("fe80::1")).toBe(true);
+    expect(isPrivateIp("ff02::1")).toBe(true);
+
+    // Public IPv4 and IPv6 (including addresses previously false-positived by prefix checks)
     expect(isPrivateIp("93.184.216.34")).toBe(false);
     expect(isPrivateIp("1.1.1.1")).toBe(false);
+    expect(isPrivateIp("2606:4700:4700::1111")).toBe(false);
+    expect(isPrivateIp("fc::1")).toBe(false);
+    expect(isPrivateIp("fe8::1")).toBe(false);
+    expect(isPrivateIp("ff::1")).toBe(false);
+    expect(isPrivateIp("64:ff9b::1.1.1.1")).toBe(false);
+    expect(isPrivateIp("2002:0101:0101::1")).toBe(false);
+  });
+
+  it("rejects embedded URL credentials and scopes video classification to default ports and non-redirect paths", () => {
+    expect(() => parseHttpUrl("https://user:pass@example.com/recipe")).toThrow(/credentials/i);
+    expect(() => parseHttpUrl("https://token@example.com/recipe")).toThrow(/credentials/i);
+
+    expect(classifyUrl(parseHttpUrl("https://www.youtube.com:8443/watch?v=abc123"))).toBe("web");
+    expect(
+      classifyUrl(parseHttpUrl("https://www.youtube.com/redirect?q=https://example.com")),
+    ).toBe("web");
+    expect(classifyUrl(parseHttpUrl("https://www.instagram.com:8443/reel/abc/"))).toBe("web");
   });
 
   it("rejects localhost and loopback URLs in assertPublicUrl", async () => {

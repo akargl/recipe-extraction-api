@@ -191,4 +191,70 @@ describe("extractHtmlText", () => {
     expect(doc.text).not.toContain("window.ads");
     expect(doc.text).not.toContain("Copyright 2026");
   });
+
+  it("bounds JSON-LD DAG @id expansion, deep nesting, __proto__ keys, and unsafe URLs", () => {
+    const makeRefs = (target: string, count: number) =>
+      Array.from({ length: count }, () => ({ "@id": target }));
+    const dagHtml = `<script type="application/ld+json">${JSON.stringify({
+      "@context": "https://schema.org",
+      "@graph": [
+        {
+          "@type": "Recipe",
+          name: "Safe Cake",
+          url: "javascript:alert(1)",
+          image: ["javascript:alert(2)", "https://example.com/cake.jpg", "/local.jpg"],
+          recipeIngredient: ["200g flour"],
+          about: makeRefs("#l1", 15),
+        },
+        { "@id": "#l1", items: makeRefs("#l2", 15) },
+        { "@id": "#l2", items: makeRefs("#l3", 15) },
+        { "@id": "#l3", note: "x".repeat(500) },
+      ],
+    })}</script>`;
+
+    const dagRecipe = extractRecipeJsonLd(dagHtml, "https://example.com/safe-cake");
+    expect(dagRecipe?.name).toBe("Safe Cake");
+    expect(dagRecipe?.url).toBe("https://example.com/safe-cake");
+    expect(dagRecipe?.image).toEqual(["https://example.com/cake.jpg", "/local.jpg"]);
+    expect(JSON.stringify(dagRecipe).length).toBeLessThan(300_000);
+
+    // Deeply nested JSON does not overflow call stack
+    const deep = "[".repeat(120) + '{"@type":"Recipe","name":"Deep","recipeIngredient":["salt"]}' + "]".repeat(120);
+    expect(() => extractRecipeJsonLd(`<script type="application/ld+json">${deep}</script>`)).not.toThrow();
+
+    // __proto__ key does not alter object prototype
+    const protoHtml = `<script type="application/ld+json">{"@type":"Recipe","name":"Proto","recipeIngredient":["salt"],"__proto__":{"polluted":true}}</script>`;
+    const protoRecipe = extractRecipeJsonLd(protoHtml, "https://example.com/proto");
+    expect(protoRecipe?.name).toBe("Proto");
+    expect(Object.getPrototypeOf(protoRecipe)).toBe(Object.prototype);
+    expect((protoRecipe as Record<string, unknown>).polluted).toBeUndefined();
+
+    // Large inline review array BEFORE name/recipeIngredient must NOT truncate legitimate Recipe fields
+    const reviews = Array.from({ length: 300 }, (_, i) => ({
+      "@type": "Review",
+      author: { "@type": "Person", name: `User ${i}` },
+      reviewBody: `Great recipe #${i}`,
+    }));
+    const blogHtml = `<script type="application/ld+json">${JSON.stringify({
+      "@context": "https://schema.org",
+      "@type": "Recipe",
+      review: reviews,
+      name: "Popular Brownies",
+      recipeIngredient: ["200g dark chocolate", "3 eggs"],
+      recipeInstructions: [{ "@type": "HowToStep", text: "Bake 25 minutes." }],
+      image: [
+        "/\\evil.com/steal.jpg",
+        "/\t/evil.com/tab.jpg",
+        "/\n/evil.com/newline.jpg",
+        { "@type": "ImageObject", url: ["javascript:alert(1)"] },
+        { "@type": "ImageObject", url: "https://example.com/brownies.jpg" },
+      ],
+    })}</script>`;
+    const blogRecipe = extractRecipeJsonLd(blogHtml, "https://example.com/brownies");
+    expect(blogRecipe?.name).toBe("Popular Brownies");
+    expect(blogRecipe?.recipeIngredient).toEqual(["200g dark chocolate", "3 eggs"]);
+    expect(blogRecipe?.image).toEqual([
+      { "@type": "ImageObject", url: "https://example.com/brownies.jpg" },
+    ]);
+  });
 });
